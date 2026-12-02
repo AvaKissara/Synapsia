@@ -13,4 +13,14 @@ Trois sessions `psql` distinctes utilisent `docker compose exec` et le client pr
 
 Un résultat `OK` pour chaque étape et un code de sortie zéro ne démontrent que ce scénario coopératif : le verrou consultatif n'interdit pas à une session qui l'ignore d'écrire. Un échec ou délai dépassé est non concluant et doit être investigué. Les processus sont arrêtés en fin de test ; une déconnexion PostgreSQL libère le verrou de session.
 
+## Terminaison contrôlée d'une session
+
+```bash
+python3 scripts/experimental/spike01_session_loss.py
+```
+
+Ce second scénario identifie le PID cible de A, constate que B ne peut pas acquérir son verrou et vérifie une écriture préalable. Le compte administrateur de la fixture termine ensuite précisément cette session ; une session de contrôle vérifie sa disparition. B acquiert alors le verrou, le test tente une écriture avec l'ancien client A et vérifie indépendamment son absence, puis vérifie une écriture de B. Les deux lignes synthétiques valides sont conservées et leurs identifiants sont affichés. L'intervention administrative ne fait pas partie des droits du compte métier. Ne lancer ce test que sur les services expérimentaux de ce dépôt.
+
+Ce test n'exerce ni worker réel suspendu puis réveillé, ni génération d'autorité, ni reconnexion automatique, ni interruption réseau ou commit incertain ; il ne prouve pas l'absence d'une nouvelle connexion obsolète. La terminaison côté serveur et son observation précèdent la reprise de B. Toute erreur ou absence de preuve rend le résultat non concluant.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
