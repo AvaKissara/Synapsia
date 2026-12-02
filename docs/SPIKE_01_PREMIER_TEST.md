@@ -35,4 +35,14 @@ Un processus worker A acquiert le verrou sur une session cible dédiée et atten
 
 Le worker expérimental conserve la même connexion et ne se reconnecte pas. Il ne dispose pas d'une autorisation métier ou d'une génération réelle ; ce scénario ne prouve donc pas le rejet d'une autorisation périmée après reconnexion, ni les garanties du protocole complet. La suspension d'un processus hôte et l'intervention administrateur ne simulent pas toutes les pannes possibles. Un résultat absent ou une erreur reste non concluant.
 
+## Génération périmée après reconnexion
+
+```bash
+python3 scripts/experimental/spike01_stale_authority.py
+```
+
+Ce scénario crée une table interne au nom aléatoire pour stocker une génération d'autorité, puis la supprime en fin de test. A reçoit la génération 1 et ferme sa session cible ; B prend le verrou et la génération devient 2. A se reconnecte : il ne peut pas prendre le verrou de B. Après libération par B, A prend le verrou et le script compare l'ancienne génération à la valeur actuelle ; la divergence empêche l'étape d'écriture. Une connexion indépendante vérifie l'absence de la ligne prévue.
+
+Le contrôle est orchestré séquentiellement par le script, sans API métier, sans processus worker distinct pour A et sans tentative SQL effective une fois l'autorisation refusée. Il ne teste pas l'atomicité entre vérification, engagement, arrêt et révocation, ni une reprise concurrente réelle. Une interruption peut laisser la table expérimentale dans la base interne ; son nom est propre à l'exécution. Un résultat absent ou une erreur reste non concluant.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
