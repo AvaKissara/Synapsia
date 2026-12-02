@@ -105,4 +105,14 @@ Le premier contrôle vérifie que la reprise ne prend pas le verrou tant qu'une 
 
 Le contrôle des droits porte seulement sur une session appartenant à un autre rôle. PostgreSQL peut autoriser un rôle à terminer des sessions appartenant au même rôle : ce test ne démontre donc pas une interdiction générale de terminaison pour le compte métier. La session initiale n'est pas figée au niveau système, et aucune intervention opérationnelle ou perte réseau n'est simulée. L'intervention administrateur concerne uniquement une session synthétique créée par le test. Toute erreur est non concluante.
 
+## Deux contrôles du compte métier
+
+```bash
+python3 scripts/experimental/spike01_writer_privileges.py
+```
+
+Le premier contrôle interroge les privilèges effectifs du compte métier sur la table expérimentale : `SELECT` et `INSERT` attendus, `UPDATE` et `DELETE` non attendus. Le second utilise uniquement des sessions synthétiques créées par le test : une session du compte métier détient le verrou, une autre du même compte tente de la terminer, puis une session administrateur indépendante vérifie la fin de la session initiale avant la reprise du verrou.
+
+Le résultat attendu est que PostgreSQL autorise ici la terminaison d'une autre session du même rôle. Cela complète le refus observé sur la session administrateur ; cela ne justifie pas une terminaison automatique ni une reprise sans vérification des effets. Le contrôle de privilèges utilise les fonctions PostgreSQL et ne remplace pas un inventaire exhaustif des droits, rôles hérités, fonctions et objets. Une erreur ou une permission différente de celle attendue rend le scénario non concluant et nécessite une analyse.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
