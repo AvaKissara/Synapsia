@@ -85,4 +85,14 @@ Ce prototype utilise une table interne temporaire avec un état initial `ready`.
 
 Le modèle est volontairement réduit : une décision unique remplace l'état initial, et une décision concurrente perdante n'est pas acceptée. Il ne modélise pas une demande d'arrêt durable après l'engagement d'un lot, ni le cycle de vie complet des autorisations, ni une API ou des workers de production. Les transactions sont coordonnées par le script, sans panne ; elles ne démontrent pas l'absence de course dans le produit. Le compte interne administrateur sert uniquement à l'expérimentation. Une interruption peut laisser la table interne temporaire ; toute erreur est non concluante.
 
+## Deux ordres avec intention d'arrêt durable
+
+```bash
+python3 scripts/experimental/spike01_stop_intent.py
+```
+
+Deux transactions internes concurrentes arbitrent, sous verrou de ligne, un engagement de lot et une demande d'arrêt : arrêt avant engagement, puis engagement avant arrêt. La barrière vérifie l'attente réelle de la seconde transaction avec `pg_blocking_pids`. Dans le premier ordre, le lot ne s'engage pas ; dans le second, la demande d'arrêt est tout de même persistée et le lot déjà engagé peut produire son effet cible. Les deux cas vérifient ensuite que l'intention d'arrêt empêche l'engagement d'un autre lot. Une ligne synthétique est conservée en cible.
+
+L'intention est durable pendant le scénario, mais la table interne expérimentale est supprimée en fin de test. L'achèvement du lot est simulé ; aucune panne ni reconnexion n'est injectée. L'engagement ne porte pas encore une identité complète de lot, tentative et session et ne passe pas par une API ; ce modèle ne qualifie pas le protocole de production ni la course avec révocation. Une interruption peut laisser la table interne temporaire ; toute erreur est non concluante.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
