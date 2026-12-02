@@ -1,0 +1,99 @@
+name: synapsia-experimental
+
+services:
+  postgres-internal:
+    image: postgres:18.4
+    environment:
+      POSTGRES_DB: synapsia_internal
+      POSTGRES_USER: synapsia_admin
+      POSTGRES_PASSWORD_FILE: /run/secrets/internal_db_password
+    secrets:
+      - internal_db_password
+    volumes:
+      - postgres_internal:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U synapsia_admin -d synapsia_internal"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - experimental
+
+  postgres-target:
+    image: postgres:18.4
+    entrypoint: ["/bin/sh", "/opt/synapsia/start-target.sh"]
+    environment:
+      POSTGRES_DB: synapsia_target
+      POSTGRES_USER: target_admin
+      POSTGRES_PASSWORD_FILE: /run/secrets/target_admin_password
+    secrets:
+      - target_admin_password
+      - target_writer_password
+    volumes:
+      - postgres_target:/var/lib/postgresql
+      - ./infrastructure/experimental/init-target.sh:/docker-entrypoint-initdb.d/10-init-target.sh:ro
+      - ./infrastructure/experimental/start-target.sh:/opt/synapsia/start-target.sh:ro
+      - ./infrastructure/experimental/verify-target.sh:/opt/synapsia/verify-target.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U target_admin -d synapsia_target"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - experimental
+
+  rabbitmq:
+    image: rabbitmq:4.4.1
+    hostname: synapsia-rabbit
+    entrypoint: ["/bin/sh", "/opt/synapsia/start-rabbitmq.sh"]
+    secrets:
+      - rabbitmq_password
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./infrastructure/experimental/start-rabbitmq.sh:/opt/synapsia/start-rabbitmq.sh:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+    networks:
+      - experimental
+
+  python-tools:
+    image: python:3.14.2-slim
+    profiles: ["tools"]
+    working_dir: /workspace
+    volumes:
+      - ./scripts/experimental:/workspace:ro
+    entrypoint: ["python"]
+    command: ["/workspace/check_services.py"]
+    networks:
+      - experimental
+
+  node-tools:
+    image: node:24.23.0-slim
+    profiles: ["tools"]
+    entrypoint: ["node"]
+    command: ["--version"]
+    networks:
+      - experimental
+
+networks:
+  experimental:
+    internal: true
+
+volumes:
+  postgres_internal:
+  postgres_target:
+  rabbitmq_data:
+
+secrets:
+  internal_db_password:
+    file: ./.local/secrets/internal_db_password
+  target_admin_password:
+    file: ./.local/secrets/target_admin_password
+  target_writer_password:
+    file: ./.local/secrets/target_writer_password
+  rabbitmq_password:
+    file: ./.local/secrets/rabbitmq_password

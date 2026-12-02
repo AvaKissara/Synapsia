@@ -2,6 +2,8 @@
 
 La documentation de conception se trouve dans [`docs/`](docs/). La [feuille de route](docs/ROADMAP.md) décrit les jalons et les [protocoles des spikes](docs/SPIKES.md) précisent les premières expérimentations.
 
+Le [guide du socle expérimental](docs/SOCLE_EXPERIMENTAL.md) décrit son installation et ses vérifications locales.
+
 Ce répertoire conserve les décisions structurantes, leurs alternatives et les preuves attendues. Les documents décrivent le MVP local ; ils ne constituent ni des tests réussis ni une qualification de production.
 
 **Statuts :** `Proposé` signifie soumis à arbitrage ; `Accepté` signifie que la décision a été explicitement validée, sans présumer de son implémentation ; `Remplacé` ou `Abandonné` conserve l'historique et indique la décision de remplacement ou la raison. Une modification majeure fait l'objet d'un nouvel ADR lié au précédent.
