@@ -65,4 +65,14 @@ Une intention est persistée dans une table interne temporaire au nom aléatoire
 
 La reprise attend le verrou au maximum dix secondes sans forcer sa libération ; une erreur ou une absence de preuve rend le résultat non concluant. Une interruption du coordinateur peut laisser sa table expérimentale dans la base interne. Ce cas ne démontre ni les conditions métier qui autoriseraient une réinsertion, ni le comportement en cas de réponse de commit perdue.
 
+## Deux cas de résolution : absence et divergence
+
+```bash
+python3 scripts/experimental/spike01_resolution_cases.py
+```
+
+Le script prépare deux intentions dans une table interne au nom aléatoire et prend le verrou cible. Dans le premier cas, il constate une ligne absente après un arrêt supposé et enregistre ce constat sans insertion. Dans le second, il prépare une ligne synthétique différente de la valeur attendue, constate la divergence et vérifie que la valeur présente n'a pas été modifiée. Les vérifications cible utilisent une connexion distincte ; la ligne divergente reste dans la fixture.
+
+Les deux cas sont exécutés séquentiellement, avec des clés distinctes. L'arrêt est simulé par la situation initiale : aucune demande d'arrêt ni course avec un engagement ne sont testées. La divergence est créée volontairement par une session de fixture sous coordination du script ; le scénario ne simule ni panne, ni réponse de commit perdue, ni changement concurrent externe. Les dispositions expérimentales ne qualifient pas le bilan métier complet. Une interruption du coordinateur peut laisser la table interne temporaire ; toute erreur est non concluante.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
