@@ -95,4 +95,14 @@ Deux transactions internes concurrentes arbitrent, sous verrou de ligne, un enga
 
 L'intention est durable pendant le scénario, mais la table interne expérimentale est supprimée en fin de test. L'achèvement du lot est simulé ; aucune panne ni reconnexion n'est injectée. L'engagement ne porte pas encore une identité complète de lot, tentative et session et ne passe pas par une API ; ce modèle ne qualifie pas le protocole de production ni la course avec révocation. Une interruption peut laisser la table interne temporaire ; toute erreur est non concluante.
 
+## Deux contrôles : session bloquée et droits du compte métier
+
+```bash
+python3 scripts/experimental/spike01_blocked_session.py
+```
+
+Le premier contrôle vérifie que la reprise ne prend pas le verrou tant qu'une session le détient. Le second essaie, depuis le compte métier, de terminer une session de contrôle appartenant à l'administrateur cible ; le refus attendu et la survie de cette session sont vérifiés. Un administrateur distinct termine ensuite la session détentrice ; sa disparition est vérifiée avant l'acquisition du verrou par la reprise. Aucune ligne métier n'est écrite.
+
+Le contrôle des droits porte seulement sur une session appartenant à un autre rôle. PostgreSQL peut autoriser un rôle à terminer des sessions appartenant au même rôle : ce test ne démontre donc pas une interdiction générale de terminaison pour le compte métier. La session initiale n'est pas figée au niveau système, et aucune intervention opérationnelle ou perte réseau n'est simulée. L'intervention administrateur concerne uniquement une session synthétique créée par le test. Toute erreur est non concluante.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
