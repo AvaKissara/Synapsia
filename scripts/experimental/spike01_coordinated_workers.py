@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Two real worker processes using a deliberately limited authority protocol."""
+
+import os
+import queue
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import uuid
+from pathlib import Path
+
+import psycopg
+from psycopg import sql
+
+from spike01_commit_disconnect import connect
+from spike01_network_recovery import internal_connect
+from spike01_sqlalchemy import LOCK_KEY, expect
+
+
+def admin_connect():
+    password = Path("/run/secrets/target_admin_password").read_text(encoding="utf-8").strip()
+    return psycopg.connect(host="postgres-target", dbname="synapsia_target", user="target_admin",
+                           password=password, sslmode="disable", connect_timeout=10, autocommit=True)
+
+
+def worker(table_name, identity, row_a, row_b):
+    table = sql.Identifier(table_name)
+    password = Path("/run/secrets/target_writer_password").read_text(encoding="utf-8").strip()
+    token = uuid.uuid4().hex
+    execution = "synthetic_execution"
+    generation, attempt, batch = (1, 1, "batch_a") if identity == "A" else (2, 2, "batch_b")
+    target = connect(password)
+    internal = internal_connect()
+    holds_lock = False
+    try:
+        print("READY", flush=True)
+        for line in sys.stdin:
+            command = line.strip()
+            if command == "TRY":
+                holds_lock = target.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,)).fetchone()[0]
+                print("LOCKED" if holds_lock else "BUSY", flush=True)
+            elif command == "CLAIM":
+                if not holds_lock:
+                    raise RuntimeError("Authority requested without target lock")
+                query = sql.SQL("UPDATE {} SET session_token = %s, batch = %s WHERE execution = %s "
+                                "AND generation = %s AND attempt = %s AND session_token IS NULL RETURNING generation").format(table)
+                result = internal.execute(query, (token, batch, execution, generation, attempt)).fetchone()
+                if result != (generation,):
+                    raise RuntimeError("Initial authority denied")
+                pid = target.execute("SELECT pg_backend_pid()").fetchone()[0]
+                print(f"AUTHORIZED {pid}", flush=True)
+            elif command == "TAKEOVER":
+                if not holds_lock:
+                    raise RuntimeError("Takeover without target lock")
+                # Resolve the previously engaged row while the target lock is held.
+                present = target.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s",
+                                         (row_a,)).fetchone()
+                if present not in (None, ("synthetic_a",)):
+                    raise RuntimeError("Unexpected earlier batch effect")
+                resolution = "present_conforme_origine_incertaine" if present else "absent"
+                query = sql.SQL("UPDATE {} SET generation = 2, attempt = 2, session_token = %s, batch = 'batch_b', "
+                                "previous_resolution = %s WHERE execution = %s AND generation = 1 "
+                                "AND attempt = 1 AND batch = 'batch_a' RETURNING generation").format(table)
+                if internal.execute(query, (token, resolution, execution)).fetchone() != (2,):
+                    raise RuntimeError("Takeover authority denied")
+                print("TAKEN_OVER " + resolution, flush=True)
+            elif command == "WRITE":
+                query = sql.SQL("SELECT count(*) FROM {} WHERE execution = %s AND generation = %s "
+                                "AND attempt = %s AND session_token = %s AND batch = %s").format(table)
+                if not holds_lock or internal.execute(query, (execution, generation, attempt, token, batch)).fetchone() != (1,):
+                    print("DENIED", flush=True)
+                    continue
+                row_id, value = (row_a, "synthetic_a") if identity == "A" else (row_b, "synthetic_b")
+                target.execute("INSERT INTO public.experimental_clients (client_id, name) VALUES (%s, %s)",
+                               (row_id, value))
+                print("WRITTEN", flush=True)
+            elif command == "PING":
+                try:
+                    target.execute("SELECT 1")
+                except psycopg.Error:
+                    holds_lock = False
+                    print("LOST", flush=True)
+                else:
+                    print("ALIVE", flush=True)
+            elif command == "RECONNECT_STALE":
+                target.close()
+                target = connect(password)
+                holds_lock = target.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,)).fetchone()[0]
+                if not holds_lock:
+                    print("BUSY", flush=True)
+                    continue
+                query = sql.SQL("SELECT count(*) FROM {} WHERE execution = %s AND generation = %s "
+                                "AND attempt = %s AND session_token = %s AND batch = %s").format(table)
+                # Even if the stored tuple matched, a fresh physical connection
+                # has no session continuity and the previous token is unusable.
+                still_current = internal.execute(query, (execution, generation, attempt, token, batch)).fetchone()[0]
+                if still_current:
+                    raise RuntimeError("Old tuple unexpectedly remains current after takeover")
+                target.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
+                holds_lock = False
+                print("STALE_DENIED", flush=True)
+            elif command == "RELEASE":
+                if not holds_lock or not target.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,)).fetchone()[0]:
+                    raise RuntimeError("Expected lock not held")
+                holds_lock = False
+                print("RELEASED", flush=True)
+            elif command == "EXIT":
+                return
+            else:
+                raise RuntimeError("Unknown worker command")
+    finally:
+        target.close()
+        internal.close()
+
+
+class Worker:
+    def __init__(self, table, identity, row_a, row_b):
+        self.proc = subprocess.Popen([sys.executable, __file__, "--worker", table, identity,
+                                      str(row_a), str(row_b)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True, bufsize=1)
+        self.lines = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+        self.receive("READY")
+
+    def _read(self):
+        for line in self.proc.stdout:
+            self.lines.put(line.rstrip("\r\n"))
+        self.lines.put(None)
+
+    def receive(self, expected):
+        try:
+            line = self.lines.get(timeout=30)
+        except queue.Empty as exc:
+            raise RuntimeError("Worker response timed out") from exc
+        if line is None or not (line == expected or line.startswith(expected + " ")):
+            raise RuntimeError(f"Expected {expected}, received {line}")
+        print("OK", line, flush=True)
+        return line
+
+    def command(self, command, expected):
+        self.proc.stdin.write(command + "\n")
+        self.proc.stdin.flush()
+        return self.receive(expected)
+
+    def suspend(self):
+        os.kill(self.proc.pid, signal.SIGSTOP)
+        _, state = os.waitpid(self.proc.pid, os.WUNTRACED)
+        if not os.WIFSTOPPED(state):
+            raise RuntimeError("Worker suspension not confirmed")
+        print("OK Worker A suspendu", flush=True)
+
+    def resume(self):
+        os.kill(self.proc.pid, signal.SIGCONT)
+        print("OK Worker A réveillé", flush=True)
+
+    def close(self):
+        if self.proc.poll() is None:
+            os.kill(self.proc.pid, signal.SIGCONT)
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        self.proc.stdin.close()
+        self.proc.stdout.close()
+
+
+def run_case(terminate_session):
+    table_name = "spike01_workers_" + uuid.uuid4().hex
+    table = sql.Identifier(table_name)
+    base = secrets.randbelow(2**61) * 2 + 1
+    writer_password = Path("/run/secrets/target_writer_password").read_text(encoding="utf-8").strip()
+    workers = []
+    with internal_connect() as internal, admin_connect() as admin, connect(writer_password) as control:
+        internal.execute(sql.SQL("CREATE TABLE {} (execution text PRIMARY KEY, generation integer NOT NULL, "
+                                 "attempt integer NOT NULL, session_token text, batch text, previous_resolution text)").format(table))
+        try:
+            internal.execute(sql.SQL("INSERT INTO {} (execution, generation, attempt) VALUES "
+                                     "('synthetic_execution', 1, 1)").format(table))
+            a = Worker(table_name, "A", base, base + 1)
+            workers.append(a)
+            b = Worker(table_name, "B", base, base + 1)
+            workers.append(b)
+            a.command("TRY", "LOCKED")
+            pid = int(a.command("CLAIM", "AUTHORIZED").split()[1])
+            a.suspend()
+            b.command("TRY", "BUSY")
+            expect(internal.execute(sql.SQL("SELECT generation, attempt FROM {}").format(table)).fetchone(),
+                   (1, 1), "La suspicion n'a pas transféré l'autorité")
+            if terminate_session:
+                expect(admin.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone(), (True,),
+                       "L'administrateur termine la session synthétique de A")
+                expect(admin.execute("SELECT count(*) FROM pg_stat_activity WHERE pid = %s", (pid,)).fetchone(),
+                       (0,), "La fin de session de A est confirmée")
+                b.command("TRY", "LOCKED")
+                b.command("TAKEOVER", "TAKEN_OVER absent")
+                b.command("WRITE", "WRITTEN")
+                a.resume()
+                a.command("PING", "LOST")
+                a.command("RECONNECT_STALE", "BUSY")
+                b.command("RELEASE", "RELEASED")
+                a.command("RECONNECT_STALE", "STALE_DENIED")
+                expected_a = None
+            else:
+                a.resume()
+                a.command("WRITE", "WRITTEN")
+                a.command("RELEASE", "RELEASED")
+                b.command("TRY", "LOCKED")
+                b.command("TAKEOVER", "TAKEN_OVER present_conforme_origine_incertaine")
+                b.command("WRITE", "WRITTEN")
+                b.command("RELEASE", "RELEASED")
+                expected_a = ("synthetic_a",)
+            expect(control.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s", (base,)).fetchone(),
+                   expected_a, "La cible indépendante confirme l'effet du lot A")
+            expect(control.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s", (base + 1,)).fetchone(),
+                   ("synthetic_b",), "La cible indépendante confirme l'effet du lot B")
+            print(f"Identifiants synthétiques : {base}, {base + 1}", flush=True)
+        finally:
+            for item in workers:
+                item.close()
+            internal.execute(sql.SQL("DROP TABLE {}").format(table))
+
+
+def main():
+    print("CAS 1 — Réveil de A avec sa session et son lot autorisé", flush=True)
+    run_case(False)
+    print("CAS 2 — Réveil de A après fin de session et reprise de B", flush=True)
+    run_case(True)
+    print("Prototype intégré expérimental ; SPIKE-01 reste non qualifié.", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        if len(sys.argv) == 6 and sys.argv[1] == "--worker":
+            worker(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]))
+        elif len(sys.argv) == 1:
+            main()
+        else:
+            raise RuntimeError("Arguments incorrects")
+    except Exception as exc:
+        print(f"ÉCHEC / NON CONCLUANT : {type(exc).__name__}", file=sys.stderr, flush=True)
+        if isinstance(exc, RuntimeError):
+            print(str(exc), file=sys.stderr, flush=True)
+        sys.exit(1)

@@ -197,4 +197,17 @@ Le premier cas utilise deux transactions internes réelles tentant d'insérer la
 
 Le contrôle de divergence est une logique simplifiée, sans API métier ni comparaison atomique avec une modification concurrente ; `ON CONFLICT DO NOTHING` ne constitue pas à lui seul un refus de contenu incompatible. Ce test n'inclut ni checkpoint, ni compteurs de rejets, ni cible, ni panne après commit interne. Une interruption peut laisser la table expérimentale dans la base interne. Toute erreur est non concluante.
 
+## Deux workers et autorité durable expérimentale
+
+```bash
+docker compose build spike01-coordination
+docker compose --profile tools run --rm --no-deps spike01-coordination
+```
+
+Le service de test reçoit les secrets expérimentaux des deux comptes cible et du compte administrateur interne. Il lance deux processus Python distincts ; chacun utilise une connexion cible dédiée et une connexion interne. Une table interne temporaire représente une exécution, une génération, une tentative, un jeton de session, un lot et la résolution du lot précédent. L'autorisation initiale est enregistrée après acquisition du verrou cible ; B ne peut se substituer à A qu'après avoir acquis ce verrou et vérifié la cible.
+
+Le premier cas suspend A après autorisation. B constate que le verrou est occupé et que la suspicion ne transfère pas la génération. A est réveillé, écrit son lot autorisé et libère le verrou ; B l'acquiert, examine l'effet précédent, enregistre sa propre autorité et écrit son lot. Le second cas suspend A, termine sa session cible par une intervention administrative et confirme sa disparition. B acquiert le verrou, constate l'absence du lot A et écrit son propre lot. A est réveillé ; la perte de sa connexion est constatée et une reconnexion est d'abord bloquée par B, puis une fois le verrou libéré, l'ancien tuple d'autorité est refusé. Une connexion indépendante vérifie les deux lignes dans chaque cas.
+
+Ce prototype utilise directement un compte interne administrateur, sans API, authentification interservices, arrêt ni révocation ; le jeton de session est un repère expérimental, pas une preuve indépendante de continuité. Le transfert d'autorité, la résolution et l'écriture ne constituent pas encore le protocole métier complet : aucune panne pendant le transfert, aucun checkpoint durable de lot et aucune reprise de commit incertain ne sont testés. La vérification avant écriture ne constitue pas à elle seule un mécanisme de fencing. Les opérations utilisent `sslmode=disable` uniquement dans le réseau expérimental isolé. Les tables internes sont supprimées en fin de test ; les lignes cibles synthétiques demeurent. Une interruption peut laisser une table interne ; toute erreur est non concluante.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
