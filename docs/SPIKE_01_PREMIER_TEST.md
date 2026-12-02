@@ -75,4 +75,14 @@ Le script prépare deux intentions dans une table interne au nom aléatoire et p
 
 Les deux cas sont exécutés séquentiellement, avec des clés distinctes. L'arrêt est simulé par la situation initiale : aucune demande d'arrêt ni course avec un engagement ne sont testées. La divergence est créée volontairement par une session de fixture sous coordination du script ; le scénario ne simule ni panne, ni réponse de commit perdue, ni changement concurrent externe. Les dispositions expérimentales ne qualifient pas le bilan métier complet. Une interruption du coordinateur peut laisser la table interne temporaire ; toute erreur est non concluante.
 
+## Deux courses : arrêt et révocation contre engagement
+
+```bash
+python3 scripts/experimental/spike01_arbitration.py
+```
+
+Ce prototype utilise une table interne temporaire avec un état initial `ready`. Pour chaque course, une transaction prend le verrou de ligne et enregistre une décision ; une seconde transaction tente une décision concurrente. La barrière vérifie réellement, via `pg_blocking_pids`, que la seconde transaction attend la première avant de valider celle-ci. Le test vérifie l'état conservé et les effets dans la cible depuis une connexion indépendante. Il couvre les deux ordres d'arrêt contre engagement, puis les deux ordres de révocation contre engagement ; chaque ordre utilise une clé différente. Deux lignes synthétiques sont conservées en cible lorsque l'engagement gagne.
+
+Le modèle est volontairement réduit : une décision unique remplace l'état initial, et une décision concurrente perdante n'est pas acceptée. Il ne modélise pas une demande d'arrêt durable après l'engagement d'un lot, ni le cycle de vie complet des autorisations, ni une API ou des workers de production. Les transactions sont coordonnées par le script, sans panne ; elles ne démontrent pas l'absence de course dans le produit. Le compte interne administrateur sert uniquement à l'expérimentation. Une interruption peut laisser la table interne temporaire ; toute erreur est non concluante.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
