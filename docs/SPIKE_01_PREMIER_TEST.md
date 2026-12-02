@@ -125,4 +125,17 @@ Une session acquiert un verrou consultatif de session. Le premier cas valide une
 
 Ce test vérifie les transactions PostgreSQL avec `psql` et une connexion physique conservée. Il ne teste pas le comportement de Psycopg, de SQLAlchemy ou d'un pool, ni une perte de session ou une panne pendant un commit. Une erreur est non concluante.
 
+## Deux contrôles avec SQLAlchemy, Psycopg et NullPool
+
+```bash
+docker compose build spike01-python
+docker compose --profile tools run --rm --no-deps spike01-python
+```
+
+La construction télécharge les dépendances Python et nécessite un accès aux registres. L'image expérimentale utilise Python 3.14.2, SQLAlchemy 2.0.58 et Psycopg 3.3.9 avec son paquet binaire ; ces versions sont des candidates de test, pas un verrouillage complet des dépendances ni une qualification de production. Le service monte les seuls secrets cible nécessaires au scénario. Il ne publie aucun port et n'écrit aucune donnée métier.
+
+Le premier cas utilise `NullPool` : une connexion prend le verrou, une seconde ne peut pas le prendre, puis la fermeture de la première permet à la seconde de l'obtenir. Un nouveau PID vérifie qu'une nouvelle session est ouverte. Dans le second cas, une session administrateur termine la session du propriétaire du verrou ; le script vérifie sa disparition, l'invalidation de la connexion SQLAlchemy et l'acquisition ultérieure du verrou par une autre connexion.
+
+SQLAlchemy peut établir une nouvelle connexion après traitement approprié de l'invalidation ; ce test ne fournit aucun garde-fou métier contre une reconnexion obsolète, ni pool de production, ni autorisation ou reprise complètes. Une erreur est non concluante. Ne pas publier les secrets ni les URL de connexion.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
