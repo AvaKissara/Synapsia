@@ -55,4 +55,14 @@ Le script persiste une intention dans une table interne au nom aléatoire. Un wo
 
 Ce scénario injecte une panne **après confirmation observée du commit** ; il ne simule pas la perte de la réponse au commit, une panne avant commit, une cible inaccessible ou une ligne divergente. Le classement prudent reflète l'absence de preuve durable d'attribution dans ce prototype. Le verrou peut rester temporairement détenu après la mort du worker : la reprise attend au maximum dix secondes, puis le test s'arrête sans reprise forcée et le résultat est non concluant. Une interruption du coordinateur peut laisser sa table expérimentale dans la base interne. Ce test ne qualifie pas le protocole complet de reprise.
 
+## Interruption avant commit
+
+```bash
+python3 scripts/experimental/spike01_before_commit.py
+```
+
+Une intention est persistée dans une table interne temporaire au nom aléatoire. Un worker prend le verrou cible et insère une ligne dans une transaction laissée ouverte. Une connexion indépendante vérifie que cette ligne non validée est invisible. Le coordinateur interrompt le worker avant tout commit ; après acquisition du verrou par la reprise, la connexion de contrôle vérifie que la ligne est toujours absente et que le checkpoint interne est absent. Le scénario ne réinsère pas la ligne et ne crée pas de checkpoint de résolution.
+
+La reprise attend le verrou au maximum dix secondes sans forcer sa libération ; une erreur ou une absence de preuve rend le résultat non concluant. Une interruption du coordinateur peut laisser sa table expérimentale dans la base interne. Ce cas ne démontre ni les conditions métier qui autoriseraient une réinsertion, ni le comportement en cas de réponse de commit perdue.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
