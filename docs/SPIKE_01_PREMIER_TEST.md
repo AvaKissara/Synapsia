@@ -175,4 +175,16 @@ Pour chaque cas, une intention est d'abord enregistrée dans une table interne e
 
 Ce prototype utilise un compte interne administrateur pour sa fixture et une identité simplifiée de ligne ; il ne teste ni l'API, ni les rôles du produit, ni les autorisations de reprise, ni l'atomicité du bilan complet. La classification est un choix conservateur du scénario, pas une preuve d'attribution. L'injection utilise `sslmode=disable` et des données synthétiques uniquement, dans le réseau local expérimental. Toute erreur est non concluante.
 
+## Deux contrôles de finalisation interne
+
+Avec l'image `spike01-recovery` déjà construite :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-recovery /workspace/spike01_finalize_atomic.py
+```
+
+Sous verrou cible, le test crée et vérifie une ligne synthétique conforme. Le premier cas prépare une disposition et un checkpoint dans une transaction interne, puis ferme sa connexion avant commit ; une connexion indépendante vérifie qu'aucun des deux changements ne persiste. Le second valide les deux changements ensemble, les vérifie par une connexion distincte puis répète la finalisation pour vérifier qu'une seule disposition reste associée à la ligne. Les tables internes expérimentales sont supprimées en fin de test ; la ligne cible est conservée.
+
+La fermeture volontaire d'une connexion avec transaction ouverte représente une interruption avant commit, pas une panne de la base ni une confirmation de commit interne perdue. L'unicité est limitée à une clé synthétique ; le scénario ne teste pas le bilan complet, les rejets ou les demandes concurrentes de finalisation. L'intention et la disposition de conformité sont préparées par le test : ce dernier ne réexécute pas la coupure réseau. Toute erreur est non concluante.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
