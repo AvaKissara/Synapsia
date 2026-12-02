@@ -45,4 +45,14 @@ Ce scénario crée une table interne au nom aléatoire pour stocker une généra
 
 Le contrôle est orchestré séquentiellement par le script, sans API métier, sans processus worker distinct pour A et sans tentative SQL effective une fois l'autorisation refusée. Il ne teste pas l'atomicité entre vérification, engagement, arrêt et révocation, ni une reprise concurrente réelle. Une interruption peut laisser la table expérimentale dans la base interne ; son nom est propre à l'exécution. Un résultat absent ou une erreur reste non concluant.
 
+## Interruption après commit et avant checkpoint
+
+```bash
+python3 scripts/experimental/spike01_uncertain_commit.py
+```
+
+Le script persiste une intention dans une table interne au nom aléatoire. Un worker séparé prend le verrou cible, insère une ligne et confirme son commit, puis attend à une barrière avant checkpoint. Le coordinateur l'interrompt brutalement. Une reprise ne poursuit que si elle obtient le verrou ; elle constate l'absence de checkpoint, lit la ligne cible par une connexion distincte et enregistre la disposition « conforme, origine incertaine », sans réinsérer la ligne. La table interne est supprimée en fin de test ; la ligne cible synthétique reste présente.
+
+Ce scénario injecte une panne **après confirmation observée du commit** ; il ne simule pas la perte de la réponse au commit, une panne avant commit, une cible inaccessible ou une ligne divergente. Le classement prudent reflète l'absence de preuve durable d'attribution dans ce prototype. Le verrou peut rester temporairement détenu après la mort du worker : la reprise attend au maximum dix secondes, puis le test s'arrête sans reprise forcée et le résultat est non concluant. Une interruption du coordinateur peut laisser sa table expérimentale dans la base interne. Ce test ne qualifie pas le protocole complet de reprise.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
