@@ -23,4 +23,16 @@ Ce second scénario identifie le PID cible de A, constate que B ne peut pas acqu
 
 Ce test n'exerce ni worker réel suspendu puis réveillé, ni génération d'autorité, ni reconnexion automatique, ni interruption réseau ou commit incertain ; il ne prouve pas l'absence d'une nouvelle connexion obsolète. La terminaison côté serveur et son observation précèdent la reprise de B. Toute erreur ou absence de preuve rend le résultat non concluant.
 
+## Réveil après terminaison de session
+
+Sous Linux, avec Python 3 et les services expérimentaux disponibles :
+
+```bash
+python3 scripts/experimental/spike01_wakeup.py
+```
+
+Un processus worker A acquiert le verrou sur une session cible dédiée et attend à une barrière avant écriture. Le programme confirme sa suspension effective par `SIGSTOP`, vérifie que B ne peut acquérir le verrou, puis termine la session de A avec le compte administrateur. Après confirmation de sa disparition et acquisition du verrou par B, il réveille A avec `SIGCONT` et lui demande d'écrire. Une connexion indépendante vérifie l'absence de cet effet tardif, puis l'écriture de B. Une ligne synthétique est conservée.
+
+Le worker expérimental conserve la même connexion et ne se reconnecte pas. Il ne dispose pas d'une autorisation métier ou d'une génération réelle ; ce scénario ne prouve donc pas le rejet d'une autorisation périmée après reconnexion, ni les garanties du protocole complet. La suspension d'un processus hôte et l'intervention administrateur ne simulent pas toutes les pannes possibles. Un résultat absent ou une erreur reste non concluant.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
