@@ -187,4 +187,14 @@ Sous verrou cible, le test crée et vérifie une ligne synthétique conforme. Le
 
 La fermeture volontaire d'une connexion avec transaction ouverte représente une interruption avant commit, pas une panne de la base ni une confirmation de commit interne perdue. L'unicité est limitée à une clé synthétique ; le scénario ne teste pas le bilan complet, les rejets ou les demandes concurrentes de finalisation. L'intention et la disposition de conformité sont préparées par le test : ce dernier ne réexécute pas la coupure réseau. Toute erreur est non concluante.
 
+## Deux contrôles de finalisation concurrente
+
+```bash
+python3 scripts/experimental/spike01_concurrent_finalization.py
+```
+
+Le premier cas utilise deux transactions internes réelles tentant d'insérer la même disposition pour la même clé. Une barrière observe avec `pg_blocking_pids` que la seconde transaction attend effectivement la première ; après commit, une connexion indépendante contrôle qu'une seule disposition est présente. Le second cas compare une demande présentant une disposition différente avec cette valeur et refuse la demande dans le script ; la valeur persistée est revérifiée. La table interne expérimentale est supprimée en fin de test.
+
+Le contrôle de divergence est une logique simplifiée, sans API métier ni comparaison atomique avec une modification concurrente ; `ON CONFLICT DO NOTHING` ne constitue pas à lui seul un refus de contenu incompatible. Ce test n'inclut ni checkpoint, ni compteurs de rejets, ni cible, ni panne après commit interne. Une interruption peut laisser la table expérimentale dans la base interne. Toute erreur est non concluante.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
