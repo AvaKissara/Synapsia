@@ -95,6 +95,22 @@ services:
     networks:
       - experimental
 
+  spike01-recovery:
+    build:
+      context: .
+      dockerfile: infrastructure/experimental/spike01-python.Dockerfile
+    profiles: ["tools"]
+    working_dir: /workspace
+    volumes:
+      - ./scripts/experimental:/workspace:ro
+    secrets:
+      - internal_db_password
+      - target_writer_password
+    entrypoint: ["python"]
+    command: ["/workspace/spike01_network_recovery.py"]
+    networks:
+      - experimental
+
 networks:
   experimental:
     internal: true

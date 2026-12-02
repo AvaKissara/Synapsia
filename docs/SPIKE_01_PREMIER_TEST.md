@@ -162,4 +162,17 @@ Un proxy TCP local, limité au conteneur de test, relaie une connexion Psycopg v
 
 Le trafic PostgreSQL entre le proxy et la cible utilise `sslmode=disable` uniquement dans ce réseau expérimental isolé. L'interception de la réponse du serveur constitue une preuve d'injection dans ce scénario précis, pas une simulation exhaustive de toutes les pertes réseau. Le test ne persiste ni intention ni checkpoint, n'effectue aucune reprise métier ni attribution et ne teste pas le moteur SQLAlchemy. Le verrou est attendu au maximum dix secondes ; un délai ou une autre erreur rend le résultat non concluant. Ne jamais utiliser ce proxy avec des secrets ou données réels.
 
+## Deux résolutions après coupure réseau
+
+```bash
+docker compose build spike01-recovery
+docker compose --profile tools run --rm --no-deps spike01-recovery
+```
+
+Le service de test reçoit uniquement les secrets du compte interne expérimental et du compte d'écriture cible ; la construction utilise la même image de base et les mêmes dépendances candidates que les tests SQLAlchemy/Psycopg. Les deux bases doivent être démarrées et disponibles.
+
+Pour chaque cas, une intention est d'abord enregistrée dans une table interne expérimentale. Le proxy coupe le canal soit avant l'envoi du commit, soit après avoir intercepté sa réponse. Après l'erreur client et la vérification de l'absence de checkpoint, une connexion de reprise prend le verrou cible ; une autre connexion lit la cible. La résolution enregistre soit l'absence sans réinsertion, soit la présence conforme avec origine incertaine, puis vérifie qu'aucune insertion supplémentaire n'a eu lieu. La table interne est supprimée en fin de test ; une ligne cible synthétique est conservée dans le second cas.
+
+Ce prototype utilise un compte interne administrateur pour sa fixture et une identité simplifiée de ligne ; il ne teste ni l'API, ni les rôles du produit, ni les autorisations de reprise, ni l'atomicité du bilan complet. La classification est un choix conservateur du scénario, pas une preuve d'attribution. L'injection utilise `sslmode=disable` et des données synthétiques uniquement, dans le réseau local expérimental. Toute erreur est non concluante.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
