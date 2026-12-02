@@ -150,4 +150,16 @@ Une session portant le verrou est terminée par l'administrateur. Le premier cas
 
 Le PID sert ici uniquement de repère local pour l'expérience ; il ne constitue pas un identifiant de session fiable pour le produit. Le garde est une condition dans le script, sans API ni arbitrage atomique, et ne vérifie ni génération, ni tentative, ni lot. L'expérience ne démontre pas qu'un worker Synapsia réel empêche les écritures après reconnexion ou que les autorisations sont sûres. Toute erreur est non concluante.
 
+## Deux coupures autour du commit avec Psycopg
+
+Avec l'image `spike01-python` déjà construite :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-python /workspace/spike01_commit_disconnect.py
+```
+
+Un proxy TCP local, limité au conteneur de test, relaie une connexion Psycopg vers la cible. Dans le premier cas, il ferme le canal avant l'envoi du commit. Dans le second, il intercepte le message PostgreSQL `CommandComplete` correspondant au commit et ferme le canal avant de le transmettre au client. Dans les deux cas, le client doit constater une erreur, puis une connexion indépendante prend le verrou et vérifie l'absence ou la présence conforme de la ligne. Le second cas laisse une ligne synthétique en cible.
+
+Le trafic PostgreSQL entre le proxy et la cible utilise `sslmode=disable` uniquement dans ce réseau expérimental isolé. L'interception de la réponse du serveur constitue une preuve d'injection dans ce scénario précis, pas une simulation exhaustive de toutes les pertes réseau. Le test ne persiste ni intention ni checkpoint, n'effectue aucune reprise métier ni attribution et ne teste pas le moteur SQLAlchemy. Le verrou est attendu au maximum dix secondes ; un délai ou une autre erreur rend le résultat non concluant. Ne jamais utiliser ce proxy avec des secrets ou données réels.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
