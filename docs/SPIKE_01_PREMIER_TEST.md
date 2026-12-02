@@ -115,4 +115,14 @@ Le premier contrôle interroge les privilèges effectifs du compte métier sur l
 
 Le résultat attendu est que PostgreSQL autorise ici la terminaison d'une autre session du même rôle. Cela complète le refus observé sur la session administrateur ; cela ne justifie pas une terminaison automatique ni une reprise sans vérification des effets. Le contrôle de privilèges utilise les fonctions PostgreSQL et ne remplace pas un inventaire exhaustif des droits, rôles hérités, fonctions et objets. Une erreur ou une permission différente de celle attendue rend le scénario non concluant et nécessite une analyse.
 
+## Deux contrôles du verrou entre transactions
+
+```bash
+python3 scripts/experimental/spike01_lock_transactions.py
+```
+
+Une session acquiert un verrou consultatif de session. Le premier cas valide une insertion et vérifie par une connexion distincte que la ligne existe ; une autre session vérifie que le verrou demeure occupé après `COMMIT`. Le second annule une insertion et vérifie l'absence de la ligne ; la même session concurrente vérifie que le verrou demeure occupé après `ROLLBACK`. Après libération explicite, elle peut acquérir le verrou. La ligne validée reste dans la fixture.
+
+Ce test vérifie les transactions PostgreSQL avec `psql` et une connexion physique conservée. Il ne teste pas le comportement de Psycopg, de SQLAlchemy ou d'un pool, ni une perte de session ou une panne pendant un commit. Une erreur est non concluante.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
