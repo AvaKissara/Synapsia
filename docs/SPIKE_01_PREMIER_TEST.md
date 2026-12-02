@@ -138,4 +138,16 @@ Le premier cas utilise `NullPool` : une connexion prend le verrou, une seconde n
 
 SQLAlchemy peut établir une nouvelle connexion après traitement approprié de l'invalidation ; ce test ne fournit aucun garde-fou métier contre une reconnexion obsolète, ni pool de production, ni autorisation ou reprise complètes. Une erreur est non concluante. Ne pas publier les secrets ni les URL de connexion.
 
+## Deux contrôles : reconnexion et autorisation expérimentale
+
+Avec l'image `spike01-python` déjà construite :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-python /workspace/spike01_sqlalchemy_reconnect.py
+```
+
+Une session portant le verrou est terminée par l'administrateur. Le premier cas vérifie l'invalidation de la connexion SQLAlchemy, le refus d'une commande tant que la transaction invalide n'a pas été annulée, puis la création d'une nouvelle session après rollback. Une connexion concurrente prend le verrou entre-temps. Le second cas laisse la session reconnectée acquérir le verrou, puis un garde expérimental compare l'ancien PID au PID courant et refuse l'autorisation précédente. Une connexion distincte vérifie l'absence de la ligne qui aurait été insérée.
+
+Le PID sert ici uniquement de repère local pour l'expérience ; il ne constitue pas un identifiant de session fiable pour le produit. Le garde est une condition dans le script, sans API ni arbitrage atomique, et ne vérifie ni génération, ni tentative, ni lot. L'expérience ne démontre pas qu'un worker Synapsia réel empêche les écritures après reconnexion ou que les autorisations sont sûres. Toute erreur est non concluante.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
