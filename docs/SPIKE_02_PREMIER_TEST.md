@@ -34,3 +34,18 @@ docker compose --profile tools run --rm --no-deps spike02-admission /workspace/s
 Le script ajoute une table d'outbox à l'admission et au créneau global expérimentaux. Il vérifie qu'une fermeture avant commit annule approbation, créneau, exécution et événement ; qu'une panne injectée avant création de l'événement entraîne un rollback ; et qu'une répétition concurrente retrouve le même identifiant d'exécution et le même événement en attente. La seconde transaction est observée en attente du verrou global avant validation de la première. Les tables expérimentales sont supprimées en fin de test.
 
 La panne est injectée par le script et la transaction est explicitement annulée ; aucune perte de connexion pendant le commit n'est simulée. L'événement contient seulement des métadonnées synthétiques ; aucune publication RabbitMQ, confirmation, redélivrance ou récupération n'est testée ici. Le compte interne reste administrateur et ne représente pas les permissions du produit. Une interruption peut laisser les tables ; toute erreur est non concluante.
+
+## Publication confirmée et message non routé
+
+Avec les services `postgres-internal` et `rabbitmq` disponibles :
+
+```bash
+docker compose build spike02-messaging
+docker compose --profile tools run --rm --no-deps spike02-messaging
+```
+
+Le service expérimental utilise Pika `1.5.1`, avec PostgreSQL et RabbitMQ dans le réseau Compose isolé. Le script crée une table d'outbox et une topologie RabbitMQ dédiées, avec noms aléatoires : exchange direct et file durables. Le premier événement est publié avec `mandatory`, identifiant stable, message persistant et confirmations ; le script ne le marque publié qu'après confirmation et vérifie indépendamment son contenu dans la file attendue avant acquittement. Le second événement utilise une clé sans route : le retour `Basic.Return` est contrôlé et l'événement reste explicitement non routé, jamais déclaré publié. Pika signale le retour en mode confirmations par `UnroutableError`.
+
+Le test détruit seulement sa propre file, son exchange et sa table en fin d'exécution normale. Une interruption ou un échec peut laisser des ressources expérimentales, identifiées par le préfixe `synapsia.spike02` ou `spike02_outbox_`. Ne pas supprimer d'autres ressources. Les secrets sont locaux et synthétiques ; aucun vrai message ne doit être publié. Les versions sont candidates et les dépendances transitives ne sont pas verrouillées complètement.
+
+Ce script prépare directement des événements synthétiques ; il ne teste pas l'admission transactionnelle intégrée, une confirmation perdue, une republication, une redélivrance ni une panne de broker. Il vérifie la réception dans la file de test mais pas la prise en charge durable par un worker. Une erreur est non concluante.
