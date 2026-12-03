@@ -224,4 +224,16 @@ Le script prépare un état interne synthétique puis lance un worker B distinct
 
 Le travail initial et l'absence du lot précédent sont des fixtures ; ce script ne réutilise pas les workers complets du scénario précédent. Il ne teste pas une confirmation interne perdue, un ancien worker réveillé, une résolution non établie ou une modification concurrente d'autorité. Le compte interne administrateur sert uniquement à l'expérimentation ; la table est supprimée en fin de test et les lignes cibles synthétiques restent présentes. Toute erreur est non concluante.
 
+## Deux coupures du commit interne de transfert
+
+Avec l'image `spike01-recovery` déjà construite :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-recovery /workspace/spike01_internal_commit_loss.py
+```
+
+Un proxy TCP local relaie une connexion vers la base interne. Le premier cas coupe le canal avant envoi du commit du transfert de génération ; le second intercepte sa réponse `COMMIT` avant sa transmission au client. La reprise acquiert le verrou cible, puis verrouille et relit l'état interne pour distinguer l'ancienne génération de la nouvelle avant d'enregistrer une génération de reprise. Elle n'écrit aucune donnée cible. La table interne expérimentale est supprimée en fin de test.
+
+Ce scénario utilise une connexion synthétique et une table simplifiée, sans worker suspendu, session cible précédente, résolution de lot ou API métier. L'absence de réponse au client est injectée par le proxy ; elle ne représente pas toutes les pannes possibles. `sslmode=disable` est limité au réseau expérimental et aux secrets de démonstration. Un délai ou une autre erreur est non concluant ; la reprise ne force jamais le verrou cible.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
