@@ -49,3 +49,15 @@ Le service expérimental utilise Pika `1.5.1`, avec PostgreSQL et RabbitMQ dans 
 Le test détruit seulement sa propre file, son exchange et sa table en fin d'exécution normale. Une interruption ou un échec peut laisser des ressources expérimentales, identifiées par le préfixe `synapsia.spike02` ou `spike02_outbox_`. Ne pas supprimer d'autres ressources. Les secrets sont locaux et synthétiques ; aucun vrai message ne doit être publié. Les versions sont candidates et les dépendances transitives ne sont pas verrouillées complètement.
 
 Ce script prépare directement des événements synthétiques ; il ne teste pas l'admission transactionnelle intégrée, une confirmation perdue, une republication, une redélivrance ni une panne de broker. Il vérifie la réception dans la file de test mais pas la prise en charge durable par un worker. Une erreur est non concluante.
+
+## Confirmation perdue, republication et déduplication
+
+Avec l'image `spike02-messaging` déjà construite :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike02-messaging /workspace/spike02_confirm_loss.py
+```
+
+Un relais séparé publie un événement persistant avec `mandatory` et confirmations. Un proxy AMQP local intercepte le `Basic.Ack` de confirmation du broker avant qu'il n'atteigne le relais, puis coupe le canal ; le relais est interrompu avant tout enregistrement de publication. L'événement reste en attente dans PostgreSQL. Le coordinateur republie ensuite le même événement avec le même identifiant et enregistre la confirmation. Il lit les deux livraisons de la file et, pour chacune, effectue la déduplication et la création du travail dans une transaction interne avant acquittement RabbitMQ. Le test vérifie qu'une seule prise en charge et un seul identifiant d'inbox sont persistés.
+
+Cette preuve concerne un seul message et une topologie de test dédiée. Le consommateur et la récupération sont orchestrés par le script, sans worker durable ni planificateur ; l'expérience ne teste ni crash après acquittement, ni panne du broker, ni admission complète ou écritures cible. Le proxy utilise une connexion AMQP non chiffrée uniquement dans le réseau expérimental isolé. La file, l'exchange et les tables créés sont supprimés en fin normale ; une interruption peut laisser des ressources préfixées `synapsia.spike02` ou `spike02_`. Toute erreur est non concluante.
