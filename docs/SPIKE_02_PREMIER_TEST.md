@@ -111,3 +111,13 @@ docker compose --profile tools run --rm --no-deps spike02-messaging /workspace/s
 Dans deux cas indépendants, un worker reçoit un message sans l'acquitter et prépare une prise en charge interne. Il est interrompu avant le commit dans le premier cas, puis après le commit mais toujours avant l'acquittement dans le second. Le coordinateur attend que RabbitMQ redélivre le message avec l'indicateur `redelivered`, puis crée ou retrouve la prise en charge dans une transaction avant d'acquitter. Il vérifie qu'un seul identifiant et une seule prise en charge persistent dans chaque cas.
 
 La fin du worker est confirmée par le coordinateur. Dans le second cas, retrouver la prise en charge ne démontre pas à lui seul sa récupération effective après crash ; celle-ci est étudiée séparément dans le scénario de récupération après acquittement. Le test ne redémarre pas RabbitMQ, ne réalise aucune écriture cible et ne remplace ni le récupérateur réel ni ses règles d'autorité. Une interruption peut laisser des ressources expérimentales préfixées `synapsia.spike02` ou `spike02_`. Toute erreur est non concluante.
+
+## Redélivrance dédupliquée puis récupération du travail
+
+```bash
+docker compose --profile tools run --rm --no-deps spike02-messaging /workspace/spike02_redelivery_recovery.py
+```
+
+Un premier worker persiste une prise en charge puis est interrompu avant acquittement. Un second consommateur reçoit la redélivrance, retrouve cette prise en charge sans la dupliquer et acquitte le message ; le coordinateur l'interrompt ensuite et vérifie que la file ne fournit pas de nouvelle livraison. Il reprend alors le travail initial depuis PostgreSQL avec une nouvelle génération ; une inspection répétée ne le reprend pas une seconde fois. Une seule entrée d'inbox et une seule prise en charge doivent subsister.
+
+Le coordinateur confirme explicitement la fin des deux processus avant de lancer la récupération. Le transfert testé concerne seulement l'état interne : il ne prouve pas l'exclusion des écritures cible, n'utilise pas le verrou SPIKE-01 et ne réalise aucune migration. Le récupérateur reste un appel du script, sans service durable ni planification réelle. La topologie et les tables sont supprimées en fin normale ; une interruption peut laisser des ressources expérimentales. Toute erreur est non concluante.
