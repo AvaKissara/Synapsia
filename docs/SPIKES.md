@@ -1,7 +1,8 @@
 # Synapsia — Protocoles des spikes techniques
 
 **Version :** 0.1  
-**Statut :** protocoles proposés ; aucune expérience exécutée.  
+**Statut :** protocoles proposés ; SPIKE-01 en cours, SPIKE-02 et SPIKE-03 non exécutés.
+
 **Date :** 2026-12-02
 
 Ces expérimentations ciblées précèdent les premières garanties d'implémentation. Elles utilisent uniquement des données synthétiques dans un environnement local isolé. Elles ne constituent ni une qualification générale ni la livraison du MVP. Les résultats peuvent conduire à amender les ADR, les contrats ou, après arbitrage explicite, le périmètre.
@@ -17,6 +18,8 @@ Références : [feuille de route](ROADMAP.md), [architecture](ARCHITECTURE.md), 
 - Le code peut être jetable ou intégré. La qualification d'un ADR indique toujours la version, le périmètre et les preuves ; une expérience concluante ne prouve pas l'absence universelle de panne.
 
 ## SPIKE-01 — Coordination et exclusion des écritures
+
+**Suivi des observations :** [bilan provisoire de SPIKE-01](SPIKE_01_BILAN_PROVISOIRE.md). Les expérimentations partielles ne constituent pas encore une qualification du spike ou des ADR.
 
 **Objectif :** tester le protocole de verrou cible et la récupération d'un lot incertain avec deux workers, une base interne et une cible PostgreSQL distinctes. Références : ADR 0003/0004, CA-05/06/08/14 et ENF-028.
 

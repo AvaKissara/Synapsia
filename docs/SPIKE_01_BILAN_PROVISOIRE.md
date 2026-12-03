@@ -1,0 +1,48 @@
+# SPIKE-01 — Bilan provisoire des expériences
+
+**Date du bilan :** 2026-12-03  
+**Statut :** en cours ; critères de qualification complets non établis.  
+**Origine des observations :** sorties communiquées par l'utilisatrice dans la conversation de travail. Ce fichier synthétise ces comptes rendus ; il ne remplace pas des journaux complets, horodatés et rattachés à des empreintes d'images.
+
+## Environnement connu
+
+Les expériences ont été lancées sur le portable de développement dans Ubuntu WSL 2, avec Docker Desktop sur Windows 11. Le portable a 16 Go de mémoire annoncée. Les vérifications communiquées pour le premier essai indiquent Docker Engine 29.10.1 et PostgreSQL 18.4 (Debian 18.4-1.pgdg13+1, x86_64), au commit `3d7d9a6`. Les essais SQLAlchemy ont affiché SQLAlchemy 2.0.58 et Psycopg 3.3.9. Le fichier Compose et les conteneurs Python désignent respectivement PostgreSQL `18.4` et Python `3.14.2` ; les digests et la version de Python effectivement exécutée n'ont pas été fournis pour chaque essai. Les versions et ressources exactes restent donc à consigner pour une campagne finale reproductible.
+
+Les tests utilisent des données synthétiques ; certaines lignes sont conservées dans `public.experimental_clients`. Les tables internes temporaires sont normalement supprimées par les scripts ; une interruption peut en laisser. Ne pas utiliser ces expériences sur une cible réelle. Les identifiants aléatoires permettent des répétitions, mais les fixtures ne sont pas strictement déterministes au sens de la convention générale de [SPIKES.md](SPIKES.md).
+
+## Observations communiquées
+
+| Périmètre observé | Résultat rapporté | Limite principale |
+| --- | --- | --- |
+| Verrou PostgreSQL, commit, rollback et fin de session | Le concurrent reste exclu tant que la session détient le verrou ; fermeture ou terminaison libère le verrou ; les transactions ne le libèrent pas. | Tests ciblés avec `psql` ; ils ne prouvent pas le comportement du produit ni des participants non coopératifs. |
+| `NullPool`, SQLAlchemy et Psycopg | Fermeture physique constatée, invalidation après terminaison, rollback exigé avant reconnexion et nouvelle session. | Le garde de continuité reste expérimental ; la configuration finale du worker et de ses connexions n'est pas qualifiée. |
+| Droits de la fixture | Lecture et insertion permises, modification et suppression refusées ; terminaison d'une session administrateur refusée, terminaison d'une autre session du même rôle permise. | Contrôles limités aux objets et sessions testés ; pas d'inventaire exhaustif des droits ou des rôles hérités. |
+| Coupure avant commit et réponse cible interceptée | Ligne absente avant commit ; ligne conforme présente après interception de la réponse du commit ; lecture indépendante sous verrou. | Les coupures utilisent un proxy expérimental ; elles ne couvrent pas toutes les pertes réseau. |
+| Intention, résolution et finalisation | Des prototypes ont enregistré une résolution prudente après coupure et vérifié transaction, répétition et concurrence sur une ligne. | Pas encore de bilan complet de lots, de rejets distincts ou de finalisation concurrente atomique du checkpoint et de toutes les dispositions. |
+| Workers coordonnés | Aux commits `70ef9e3`, `02ee40f`, `e9d4a4a` et `c412357`, les sorties rapportées couvrent suspension, reprise, reconnexion refusée, interruption du remplaçant, réponse interne perdue et commit cible incertain. | Autorité, continuité et résolution sont simplifiées ; aucun service API métier ni checkpoint complet. Les cas ne démontrent que les parcours explicitement exercés. |
+| Arrêt et révocation | Aux commits `1095e9f` puis `4bec84d`, les quatre ordres de concurrence ont été rapportés comme réussis ; une répétition locale après révocation est refusée. | Le worker utilise une table interne simplifiée ; aucune redélivrance RabbitMQ ni panne pendant ces arbitrages. |
+
+La sortie des essais a été examinée dans la conversation ; les fichiers de sortie bruts, les dates exactes de chaque cas et les empreintes des images ne sont pas archivés dans ce dépôt. Les versions des scripts ont évolué entre les essais : les résultats d'un commit ne doivent pas être attribués automatiquement à une version ultérieure non rejouée.
+
+## Comparaison aux critères de SPIKE-01
+
+| Critère | État provisoire | Travail restant |
+| --- | --- | --- |
+| Aucun effet de B tant que A détient le verrou | Observé sur les scénarios coordonnés. | Rejouer dans la campagne finale avec preuves et configuration figée. |
+| Pas d'écriture tardive de A après reprise | Observé dans les parcours du prototype, avec contrôle indépendant de la cible. | Le refus après reconnexion est une branche explicite ; démontrer qu'aucun chemin du protocole intégré ne réutilise une autorisation ou une connexion invalidée. |
+| Aucun doublon ni écriture hors lot autorisé | Observations partielles sur les lignes et parcours synthétiques. | Lier les identités de lot, tentative et session à la finalisation et tester les échecs et répétitions couverts par le protocole. |
+| Intention d'arrêt conservée | Observée dans le worker de décision expérimental. | La combiner avec le parcours de reprise coordonné et tester une interruption pendant l'arrêt. |
+| Effets incertains résolus ou signalés avant progression | Présence conforme et absence observées après coupures ; cas conforme intégré aux workers. | Tester une cible indisponible ou une divergence dans le parcours intégré ; conserver le créneau tant que la résolution ne peut être établie. |
+| Fin de session non établie : travail bloqué | Verrou détenu et intervention administrative distincte observés. | Démontrer explicitement l'état interne bloqué et la conservation du créneau lorsque la fin ne peut être établie ; inclure une reprise répétée. |
+| Connexion verrouillée non rendue au pool / ancienne autorisation non réutilisée | `NullPool` et invalidation observés dans des cas ciblés. | Vérifier les invariants de cycle de vie dans le protocole intégré, y compris les tentatives de réutilisation et les échecs. |
+
+La révocation avant engagement et l'arrêt après engagement ont été testés dans un modèle de worker distinct du prototype de reprise. Leur combinaison avec les générations, sessions, incidents et résultats incertains reste à démontrer. La comparaison et l'enregistrement des dispositions d'une reprise incompatible ne sont pas encore atomiques avec le checkpoint et le bilan de lignes.
+
+## Prochaine tranche proposée
+
+1. Construire, dans le protocole intégré, deux cas de **résolution bloquée** : cible indisponible et donnée divergente. Vérifier qu'aucun lot suivant ne démarre et que le créneau reste réservé tant que la résolution n'est pas établie.
+2. Relier l'arrêt durable au parcours de reprise après incident, puis vérifier qu'il empêche un nouveau lot tout en permettant la résolution du lot déjà engagé.
+3. Vérifier la finalisation atomique du checkpoint, des dispositions et du cumul de rejets distincts, y compris répétition incompatible et concurrence, avec des preuves indépendantes.
+4. Préparer une campagne finale traçable : commandes et code figés, versions et digests, sorties conservées, chronologies et bilan critère par critère. Modifier la qualification d'un ADR uniquement pour un périmètre et des preuves précisément identifiés.
+
+Ces étapes sont des regroupements de travail, pas une estimation garantie du nombre de tests restant. Tout résultat manquant ou incohérent reste non concluant ; la qualification finale peut exiger d'autres scénarios.
