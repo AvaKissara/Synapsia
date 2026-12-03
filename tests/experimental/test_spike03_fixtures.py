@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "experimental" / "spike03_fixtures.py"
+COMPARE = ROOT / "scripts" / "experimental" / "spike03_compare.py"
 
 
 class FixtureTests(unittest.TestCase):
@@ -64,6 +65,15 @@ class FixtureTests(unittest.TestCase):
                 self.assertEqual(len(value.encode("utf-8")), case["expected"]["logical_value_utf8_bytes"])
                 self.assertEqual(hashlib.sha256(value.encode("utf-8")).hexdigest(),
                                  case["expected"]["logical_value_sha256"])
+
+    def test_candidate_comparison_rejects_modified_fixture(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.assertEqual(self.generate(root).returncode, 0)
+            command = [sys.executable, str(COMPARE), "--fixtures", str(root)]
+            self.assertEqual(subprocess.run(command, capture_output=True, check=False).returncode, 0)
+            (root / "bom_semicolon.csv").write_bytes(b"id;nom\n1;changed\n")
+            self.assertNotEqual(subprocess.run(command, capture_output=True, check=False).returncode, 0)
 
 
 if __name__ == "__main__":

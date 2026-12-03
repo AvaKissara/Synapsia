@@ -26,6 +26,18 @@ Les résultats attendus sont spécifiés directement dans le générateur, sans 
 
 Le manifeste distingue identité du fichier par empreinte, identifiant expérimental de révision et numéro logique. Il ne valide pas à lui seul la collation réelle de la cible. Les valeurs de grande taille sont représentées par leur taille logique et leur empreinte pour éviter de les dupliquer dans le manifeste.
 
+## Comparer le premier candidat
+
+Après génération des fixtures :
+
+```bash
+python3 scripts/experimental/spike03_compare.py
+```
+
+Le comparateur vérifie l'empreinte de chaque fichier, puis appelle le candidat fondé sur `csv.reader` et compare son résultat aux attendus du manifeste. Le cas de doublons utilise un mapping expérimental fixe (`trim` de la clé et validation séparée d'une date) ; ce n'est pas encore le moteur déclaratif de Synapsia. Les codes de rejet sont expérimentaux.
+
+Le candidat conserve les enregistrements en mémoire et utilise temporairement `csv.field_size_limit`, qui est global au processus. Il ne qualifie donc ni un traitement concurrent ni la mémoire à l'échelle du MVP. Le `stat` initial n'empêche pas une modification ultérieure du fichier ; la vérification d'immuabilité et l'identité complète de révision restent à intégrer. Le mode strict du module standard n'a pas encore été démontré pour toutes les formes CSV mal formées ; seules les structures couvertes par les fixtures peuvent être considérées comme testées. La comparaison concerne seulement ces cas, sans base cible ni Polars. Les erreurs d'E/S et les divergences entraînent un échec plutôt qu'un succès supposé.
+
 ## Travail restant
 
-Construire un parseur candidat et un adaptateur de comparaison avec ces attentes, sans réutiliser son résultat pour construire l'oracle. Ajouter les cas de clés composites, entiers et décimaux aux limites, paramètres et valeurs transformées aux bornes ENF-017, ainsi que les erreurs de configuration et expansions. Puis comparer les stratégies Python/Polars envisagées, tester les artefacts et mesurer temps, mémoire et stockage sur charges nominales et défavorables. Les cas présents ne constituent ni une campagne de performance ni une qualification ER-01.
+Ajouter les cas de clés composites, entiers et décimaux aux limites, paramètres et valeurs transformées aux bornes ENF-017, ainsi que les erreurs de configuration et expansions. Puis comparer les stratégies Python/Polars envisagées, tester les artefacts et mesurer temps, mémoire et stockage sur charges nominales et défavorables. Les cas présents ne constituent ni une campagne de performance ni une qualification ER-01.
