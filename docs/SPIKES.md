@@ -53,6 +53,8 @@ Références : [feuille de route](ROADMAP.md), [architecture](ARCHITECTURE.md), 
 
 ## SPIKE-03 — Lecture CSV, transformations et ressources
 
+**Suivi des observations :** [bilan provisoire de SPIKE-03](SPIKE_03_BILAN_PROVISOIRE.md). Les expériences partielles ne constituent pas une qualification du spike ou des ADR.
+
 **Objectif :** qualifier une première stratégie Python de lecture et de traitement global des clés, puis mesurer son comportement ; références ADR 0005/0007, CA-02/17 et ENF-017.
 
 **Préparation :** comparer le module standard `csv` et les opérations Polars envisagées à un oracle indépendant. Construire des fixtures couvrant en-têtes, séparateurs, BOM UTF-8, champs multilignes, encodages invalides, clés composites, doublons séparés par des lots, Unicode précomposé/décomposé, entiers et décimaux aux limites. Prévoir des cas à champs longs, nombreux rejets et transformations expansives ; documenter les ressources et les limites expérimentales.
