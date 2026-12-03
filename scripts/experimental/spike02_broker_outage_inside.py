@@ -2,6 +2,7 @@
 """Container-side phases for a controlled experimental RabbitMQ outage."""
 
 import logging
+import socket
 import sys
 import uuid
 import warnings
@@ -24,7 +25,11 @@ def main(phase, table_name, event_id):
             for attempt in (1, 2):
                 try:
                     connection = pika.BlockingConnection(parameters("rabbitmq"))
-                except pika.exceptions.AMQPConnectionError:
+                # When the stopped Compose service has no DNS record, Pika may
+                # expose socket.gaierror rather than an AMQPConnectionError.
+                # This handler covers only the attempted RabbitMQ connection;
+                # failures connecting to PostgreSQL remain test errors.
+                except (pika.exceptions.AMQPConnectionError, socket.gaierror):
                     updated = internal.execute(sql.SQL("UPDATE {} SET publication_attempts = publication_attempts + 1 "
                                                        "WHERE event_id = %s AND state = 'pending' "
                                                        "RETURNING publication_attempts").format(table), (event_id,)).fetchone()
