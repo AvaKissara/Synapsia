@@ -218,6 +218,18 @@ Le septième cas prépare une ligne divergente, suspend A et met fin à sa sessi
 
 Le huitième cas coupe, via le proxy local, la connexion cible du remplaçant pendant la résolution. Le prototype enregistre un état bloqué, refuse deux demandes de lot suivant et conserve la génération expérimentale. Un autre worker se connecte ensuite à la cible restée disponible, prend le verrou, relit la ligne précédente et ne poursuit qu'après l'avoir résolue. Ce cas teste une perte de canal d'un participant, **pas une indisponibilité générale du serveur cible**, qui reste à expérimenter. Les résultats sont vérifiés sur une connexion indépendante.
 
+## Indisponibilité réelle de la cible expérimentale
+
+Sur le portable Ubuntu, avec les bases et l'image `spike01-recovery` déjà disponibles, depuis la racine du dépôt :
+
+```bash
+python3 scripts/experimental/spike01_target_outage.py
+```
+
+Le script arrête temporairement **le service Compose `postgres-target` de ce projet**. Ne pas lancer pendant une autre expérience ou un travail utilisant cette cible. Le volume nommé est conservé. Pendant l'arrêt, un conteneur de test vérifie l'échec réel de connexion, enregistre un état interne bloqué et vérifie que deux demandes de lot suivant sont refusées. Le script redémarre la cible, attend son retour puis lance une reprise : sous verrou, elle relit la cible, enregistre la résolution d'absence et autorise un nouveau lot, vérifié par une autre connexion. Une ligne synthétique est conservée.
+
+Le script tente de redémarrer la cible en cas d'erreur, mais une interruption brutale de l'hôte ou du processus peut empêcher ce nettoyage. Dans ce cas, relancer depuis la racine du dépôt : `docker compose start postgres-target`, puis vérifier `docker compose ps`. Une table interne temporaire peut subsister après interruption. Ce scénario utilise des processus et une table d'état simplifiés ; il ne teste pas le réveil d'un ancien worker, le seuil de rejets, ni la persistance d'un bilan complet. Une erreur est non concluante. Ne jamais utiliser ce scénario sur une cible réelle.
+
 Ce prototype utilise directement un compte interne administrateur, sans API, authentification interservices, arrêt ni révocation ; le jeton de session est un repère expérimental, pas une preuve indépendante de continuité. Le refus après reconnexion est une branche explicite du prototype et ne prouve pas l'absence de chemin contournant ce contrôle dans un worker réel. Le transfert d'autorité, la résolution et l'écriture ne constituent pas encore le protocole métier complet : le suivi simplifié ne contient pas de checkpoint complet ni de bilan de lignes. La vérification avant écriture ne constitue pas à elle seule un mécanisme de fencing. Les opérations utilisent `sslmode=disable` uniquement dans le réseau expérimental isolé. Les tables internes sont supprimées en fin de test ; les lignes cibles synthétiques demeurent. Une interruption peut laisser une table interne ; toute erreur est non concluante.
 
 ## Deux interruptions du transfert d'autorité
