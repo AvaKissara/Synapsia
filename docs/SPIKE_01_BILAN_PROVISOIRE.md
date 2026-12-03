@@ -49,6 +49,24 @@ Ces étapes sont des regroupements de travail, pas une estimation garantie du no
 
 ## Campagne de collecte proposée
 
+### Campagne exécutée le 3 décembre 2026
+
+Une campagne a été exécutée à partir du dépôt propre au commit `147211a2dd82d3cf4e66b746d8df9fe629cd1321`. L'utilisatrice a communiqué un bilan indiquant que les douze scénarios sélectionnés ont terminé avec le code zéro. Les journaux détaillés sont conservés sur le portable dans `.local/qualification/spike01/20261203T201432Z_2d67d7/` ; ils n'ont pas tous été transmis ni revus individuellement pour ce bilan.
+
+L'environnement communiqué indique Linux WSL 2 `6.18.58.1-microsoft-standard-WSL2`, glibc `2.43`, Python hôte `3.14.4`, Docker Engine `29.10.1`, Compose `v5.8.1` et `MemTotal: 7714688 kB`. Les deux PostgreSQL et RabbitMQ étaient signalés `healthy` lors de la collecte. Les identifiants d'images rapportés sont :
+
+| Image inspectée lors de la campagne | Identifiant SHA-256 rapporté |
+| --- | --- |
+| `postgres:18.4` | `a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636` |
+| `python:3.14.2-slim` | `1a3c6dbfd2173971abba880c3cc2ec4643690901f6ad6742d0827bae6cefc925` |
+| `synapsia-experimental-spike01-python` | `c0331ee5644e5a2571512227aeed5da1a15fd0494a91f8cfe012a9182af318c8` |
+| `synapsia-experimental-spike01-recovery` | `9a5a4c51a2683876000a4cfa3e2358a1a9057835e2cbe3520db647c7238ad0fd` |
+| `synapsia-experimental-spike01-coordination` | `4254b6240b04b52d7f1c18ecd5ca09b58ee98a06bcc3c246e0550d59ab046d36` |
+
+Ces valeurs correspondent aux images inspectées par la campagne ; le bilan communiqué ne fournit pas une attestation indépendante de l'image effectivement utilisée par chaque conteneur. L'arrêt réel de la cible avait été rapporté réussi séparément au commit `72e014d` ; il ne fait pas partie des douze scénarios rejoués dans cette campagne. La campagne utilise toujours des clés aléatoires et ne couvre pas tous les critères du protocole. **SPIKE-01 et les ADR concernés restent non qualifiés dans leur ensemble.**
+
+### Rejouer la collecte
+
 Après synchronisation du dépôt et construction des images expérimentales nécessaires, lancer depuis Ubuntu à la racine du dépôt :
 
 ```bash
