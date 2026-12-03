@@ -46,3 +46,15 @@ La révocation avant engagement et l'arrêt après engagement ont été testés 
 4. Préparer une campagne finale traçable : commandes et code figés, versions et digests, sorties conservées, chronologies et bilan critère par critère. Modifier la qualification d'un ADR uniquement pour un périmètre et des preuves précisément identifiés.
 
 Ces étapes sont des regroupements de travail, pas une estimation garantie du nombre de tests restant. Tout résultat manquant ou incohérent reste non concluant ; la qualification finale peut exiger d'autres scénarios.
+
+## Campagne de collecte proposée
+
+Après synchronisation du dépôt et construction des images expérimentales nécessaires, lancer depuis Ubuntu à la racine du dépôt :
+
+```bash
+python3 scripts/experimental/spike01_campaign.py
+```
+
+La campagne rejoue une sélection de scénarios sans arrêter volontairement `postgres-target`. Elle enregistre l'état Git, les versions disponibles, les identifiants et digests d'images disponibles ainsi que les sorties dans `.local/qualification/spike01/`, ignoré par Git. Elle s'arrête au premier scénario en échec ou en délai dépassé. La campagne modifie les fixtures expérimentales et y conserve des lignes synthétiques ; ne pas l'exécuter sur une cible réelle ou en parallèle d'autres expériences. Construire préalablement `spike01-python`, `spike01-recovery` et `spike01-coordination` avec Docker Compose.
+
+Le bilan indique les codes de sortie, pas une qualification. Le scénario d'indisponibilité réelle de la cible reste séparé et doit être effectué et documenté explicitement. Les identifiants sont aléatoires, certains digests peuvent être absents et des exigences restent à démontrer. Vérifier les fichiers avant partage : ils ne contiennent pas intentionnellement de secrets, mais peuvent contenir des chemins locaux et des identifiants synthétiques. Ne jamais ajouter `.local/` au dépôt.
