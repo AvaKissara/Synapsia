@@ -176,6 +176,18 @@ Le scénario utilise une table synthétique au nom aléatoire dans PostgreSQL in
 
 Ce test utilise le compte administrateur expérimental, sans API NestJS ni autorisations du produit. Le fichier et PostgreSQL restent deux ressources distinctes, sans transaction atomique commune. Le proxy et les cas d'interruption sont contrôlés, sans panne d'alimentation, nettoyage après redémarrage ni preuve de fin de producteur. La protection de l'empreinte et la politique de reconstruction demeurent à concevoir ; ce scénario ne qualifie pas SPIKE-03.
 
+## Publication et reçu PostgreSQL après interruption
+
+Sur le portable, avec PostgreSQL interne et l'image expérimentale `spike02-admission` préparés :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike02-admission /workspace/spike03_pg_publication_recovery.py
+```
+
+Un processus publie un artefact synthétique au moyen d'un lien physique et s'interrompt à quatre frontières : avant publication, après publication, après préparation du reçu non validé, puis après commit confirmé. Un nouveau processus reprend, vérifie le contenu contre le résultat synthétique recalculé et retrouve ou enregistre un seul reçu PostgreSQL. Un fichier publié sans reçu est refusé avant reprise ; une répétition doit retrouver le même reçu. L'expérience vérifie aussi le refus d'une altération après reprise.
+
+La table est synthétique et supprimée en fin normale ; une interruption brutale peut la laisser en place. Le fichier est temporaire dans le conteneur, partagé uniquement entre ses processus de test. L'artefact et la base ne sont pas atomiques ensemble ; la vérification par comparaison à un résultat connu est propre à cette fixture et ne définit pas la reconstruction du produit. Le lien physique ne garantit pas l'immuabilité, et ni panne d'alimentation, réponse de commit perdue dans ce parcours, autorisation, nettoyage ni reprise de conteneur ne sont qualifiés.
+
 ## Mesures exploratoires du traitement en mémoire
 
 Après installation de Polars dans l'environnement virtuel décrit plus haut :
