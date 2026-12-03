@@ -172,3 +172,13 @@ docker compose --profile tools run --rm --no-deps spike02-messaging /workspace/s
 Une demande synthétique est admise avec approbation, créneau et événement. La révocation est ensuite acceptée avant tout engagement en écriture : la même clé et les mêmes paramètres retrouvent l'exécution annulée, des paramètres incompatibles ou une nouvelle demande sont refusés et le créneau expérimental reste réservé. Deux copies de l'événement existant sont publiées ; le consommateur vérifie l'état annulé dans une transaction, conserve un seul constat dans l'inbox et ne crée aucun travail avant acquittement.
 
 Le scénario est séquentiel : il ne teste pas la course révocation contre engagement, étudiée séparément dans SPIKE-01, ni une transition de clôture et libération du créneau. Il ne lance aucune écriture cible et ne remplace ni l'API métier, ni les vérifications d'autorisation du produit. Le coordinateur publie volontairement les messages tardifs dans une topologie de test dédiée. Les tables et ressources sont supprimées en fin normale ; une interruption peut laisser des ressources expérimentales. Toute erreur est non concluante.
+
+## Réservations concurrentes de l'outbox et reprise du relais
+
+```bash
+docker compose --profile tools run --rm --no-deps spike02-messaging /workspace/spike02_relay_claim.py
+```
+
+Deux transactions de relais tentent de réserver un événement avec `FOR UPDATE SKIP LOCKED` ; la seconde ne prend ni la ligne encore verrouillée ni la réservation validée. La réservation est committée avant la publication réseau. Dans un second cas, la confirmation RabbitMQ est interceptée et le processus de relais est interrompu ; après confirmation de sa fin, l'événement encore en cours devient récupérable. Un autre relais obtient une nouvelle génération, republie avec le même identifiant et enregistre la confirmation ; la génération précédente ne peut pas finaliser l'état de publication. Les deux livraisons sont dédupliquées en une seule prise en charge.
+
+La fin du relais synthétique est explicitement confirmée ; ce test ne définit pas la détection d'un relais abandonné dans le produit et ne reprend pas sur simple timeout. Le coordinateur orchestre lui-même les réservations et ne teste pas un service de relais ou récupérateur autonome. Il n'y a qu'un événement en attente à la fois et la concurrence est contrôlée par la barrière de transaction ; les pannes de base interne et la validation de topologie restent hors de ce scénario. Toute erreur est non concluante.
