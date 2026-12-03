@@ -76,6 +76,20 @@ Ce test lit les 21 fixtures directement avec Polars, après vérification de leu
 
 Les divergences sont des observations de la lecture brute, attendues ou non : le script les affiche et termine avec le code 0 si l'expérience a pu être menée à terme. Un échec de vérification ou de lecture du manifeste produit un code non nul ; Polars absent produit le code 2. Une lecture brute divergente ne satisfait pas les règles métier sans adaptation et vérification supplémentaires. Les dépendances et la version Polars choisie ici sont expérimentales. Les mesures de ressources et l'identité de la version de fichier en cours de lecture restent à traiter.
 
+## Lecture Python et groupement Polars
+
+Après génération des deux jeux de fixtures et installation de Polars dans l'environnement ci-dessus :
+
+```bash
+python3 scripts/experimental/spike03_fixtures.py
+python3 scripts/experimental/spike03_numeric_fixtures.py
+.local/spike03/venv/bin/python scripts/experimental/spike03_hybrid_compare.py
+```
+
+Le prototype vérifie les 21 fixtures avec le candidat CSV Python et leurs attendus. Pour les fichiers acceptés, il transfère les valeurs et références logiques vers Polars sans relire le CSV avec Polars, puis compare les données transmises. Polars regroupe les clés simples et composites sur l'ensemble des lignes ; la date invalide ne retire pas sa clé de l'analyse. La conversion entière et la validation de date de ces exemples restent effectuées par les fonctions Python expérimentales. Les groupes, dates invalides, clés invalides et rejets uniques sont comparés aux attendus pertinents. Le jeu numérique est utilisé ici uniquement pour sa fixture de clé composite : les décimaux ne sont pas traités par Polars.
+
+Ce n'est pas encore une stratégie de production : le lecteur Python et les DataFrames conservent les données en mémoire, et le fichier est lu plusieurs fois après vérification de son empreinte sans garantie d'immuabilité entre lectures. Le nom `__logical_number` est réservé dans ce seul prototype ; cette restriction n'est pas une règle produit. Les limites de transformation, ressources, artefacts et chemins de simulation/exécution restent à intégrer et qualifier. Toute divergence constatée arrête le script avec un code non nul.
+
 ## Travail restant
 
 Compléter les cas de clés composites, de conversions et de transformations, puis appliquer les limites aux chemins réels de simulation et d'exécution. Comparer les stratégies Python/Polars envisagées, tester les artefacts et mesurer temps, mémoire et stockage sur charges nominales et défavorables. Les cas présents ne constituent ni une campagne de performance ni une qualification ER-01.
