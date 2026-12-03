@@ -169,6 +169,27 @@ def worker(table_name, identity, row_a, row_b):
                 if internal.execute(query, (token, resolution, execution)).fetchone() != (3,):
                     raise RuntimeError("Next takeover precondition failed")
                 print("TAKEN_OVER_NEXT " + resolution, flush=True)
+            elif command == "RESOLVE_STOP":
+                if not holds_lock or identity != "C":
+                    raise RuntimeError("Stopped resolution without target lock")
+                previous = target.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s",
+                                          (row_b,)).fetchone()
+                if previous != ("synthetic_b",):
+                    raise RuntimeError("Expected conforming uncertain lot not found")
+                query = sql.SQL("UPDATE {} SET previous_resolution = 'present_conforme_origine_incertaine' "
+                                "WHERE execution = %s AND generation = 2 AND attempt = 2 "
+                                "AND batch = 'batch_b' AND stop_requested RETURNING previous_resolution").format(table)
+                if internal.execute(query, (execution,)).fetchone() != ("present_conforme_origine_incertaine",):
+                    raise RuntimeError("Stopped resolution could not be recorded")
+                print("STOPPED_RESOLUTION_RECORDED", flush=True)
+            elif command == "TRY_NEXT_STOP":
+                if not holds_lock or identity != "C":
+                    raise RuntimeError("Next engagement requested without target lock")
+                query = sql.SQL("UPDATE {} SET generation = 3, attempt = 3, session_token = %s, batch = 'batch_c' "
+                                "WHERE execution = %s AND generation = 2 AND attempt = 2 "
+                                "AND NOT stop_requested RETURNING generation").format(table)
+                result = internal.execute(query, (token, execution)).fetchone()
+                print("NEXT_ENGAGED" if result else "NEXT_STOP_DENIED", flush=True)
             elif command == "WRITE_UNCERTAIN":
                 if not holds_lock or identity != "D" or target_proxy is None:
                     raise RuntimeError("Invalid uncertain target commit")
@@ -625,6 +646,65 @@ def run_unavailable_case():
             internal.execute(sql.SQL("DROP TABLE {}").format(table))
 
 
+def run_stop_uncertain_case():
+    table_name = "spike01_workers_" + uuid.uuid4().hex
+    table = sql.Identifier(table_name)
+    base = secrets.randbelow(2**61) * 2 + 1
+    password = Path("/run/secrets/target_writer_password").read_text(encoding="utf-8").strip()
+    workers = []
+    with internal_connect() as internal, admin_connect() as admin, connect(password) as control:
+        internal.execute(sql.SQL("CREATE TABLE {} (execution text PRIMARY KEY, generation integer NOT NULL, "
+                                 "attempt integer NOT NULL, session_token text, batch text, previous_resolution text, "
+                                 "stop_requested boolean NOT NULL DEFAULT false)").format(table))
+        try:
+            internal.execute(sql.SQL("INSERT INTO {} (execution, generation, attempt) VALUES "
+                                     "('synthetic_execution', 1, 1)").format(table))
+            a = Worker(table_name, "A", base, base + 1)
+            workers.append(a)
+            d = Worker(table_name, "D", base, base + 1)
+            workers.append(d)
+            a.command("TRY", "LOCKED")
+            pid = int(a.command("CLAIM", "AUTHORIZED").split()[1])
+            a.suspend()
+            d.command("TRY", "BUSY")
+            expect(admin.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone(), (True,),
+                   "L'administrateur termine la session synthétique de A")
+            expect(admin.execute("SELECT count(*) FROM pg_stat_activity WHERE pid = %s", (pid,)).fetchone(),
+                   (0,), "La fin de session de A est confirmée")
+            d.command("TRY", "LOCKED")
+            d.command("TAKEOVER", "TAKEN_OVER absent")
+            d.command("WRITE_UNCERTAIN", "TARGET_COMMIT_UNCERTAIN")
+            expect(internal.execute(sql.SQL("UPDATE {} SET stop_requested = true WHERE generation = 2 "
+                                            "AND batch = 'batch_b' RETURNING stop_requested").format(table)).fetchone(),
+                   (True,), "L'intention d'arrêt est persistée après engagement")
+            d.proc.kill()
+            d.proc.wait(timeout=5)
+            print("OK Worker D interrompu avec lot incertain et arrêt demandé", flush=True)
+            c = Worker(table_name, "C", base, base + 1)
+            workers.append(c)
+            c.command("TRY", "LOCKED")
+            c.command("RESOLVE_STOP", "STOPPED_RESOLUTION_RECORDED")
+            c.command("TRY_NEXT_STOP", "NEXT_STOP_DENIED")
+            c.command("TRY_NEXT_STOP", "NEXT_STOP_DENIED")
+            expect(internal.execute(sql.SQL("SELECT generation, batch, previous_resolution, stop_requested FROM {}").format(table)).fetchone(),
+                   (2, "batch_b", "present_conforme_origine_incertaine", True),
+                   "La résolution est enregistrée et l'arrêt reste conservé")
+            expect(control.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s", (base,)).fetchone(),
+                   None, "Aucun effet du lot A n'est visible")
+            expect(control.execute("SELECT count(*), min(name) FROM public.experimental_clients WHERE client_id = %s",
+                                   (base + 1,)).fetchone(), (1, "synthetic_b"),
+                   "Une seule ligne conforme du lot incertain est visible")
+            c.command("RELEASE", "RELEASED")
+            a.resume()
+            a.command("PING", "LOST")
+            a.command("RECONNECT_STALE", "STALE_DENIED tuple_obsolete")
+            print(f"Identifiants synthétiques : {base}, {base + 1}", flush=True)
+        finally:
+            for item in workers:
+                item.close()
+            internal.execute(sql.SQL("DROP TABLE {}").format(table))
+
+
 def main():
     print("CAS 1 — Réveil de A avec sa session et son lot autorisé", flush=True)
     run_case(False)
@@ -642,6 +722,8 @@ def main():
     run_divergent_case()
     print("CAS 8 — Perte du canal cible pendant la résolution", flush=True)
     run_unavailable_case()
+    print("CAS 9 — Arrêt demandé après commit cible incertain", flush=True)
+    run_stop_uncertain_case()
     print("Prototype intégré expérimental ; SPIKE-01 reste non qualifié.", flush=True)
 
 

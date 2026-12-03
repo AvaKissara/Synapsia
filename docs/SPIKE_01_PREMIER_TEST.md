@@ -218,6 +218,8 @@ Le septième cas prépare une ligne divergente, suspend A et met fin à sa sessi
 
 Le huitième cas coupe, via le proxy local, la connexion cible du remplaçant pendant la résolution. Le prototype enregistre un état bloqué, refuse deux demandes de lot suivant et conserve la génération expérimentale. Un autre worker se connecte ensuite à la cible restée disponible, prend le verrou, relit la ligne précédente et ne poursuit qu'après l'avoir résolue. Ce cas teste une perte de canal d'un participant, **pas une indisponibilité générale du serveur cible**, qui reste à expérimenter. Les résultats sont vérifiés sur une connexion indépendante.
 
+Le neuvième cas intercepte la confirmation d'un commit cible et enregistre une intention d'arrêt après l'engagement du lot. Après interruption du worker, un remplaçant prend le verrou et résout la ligne présente et conforme avec origine incertaine ; deux tentatives d'engagement du lot suivant sont refusées. L'arrêt et la résolution sont relus dans l'état interne, les effets cible sont vérifiés indépendamment et l'ancien worker est réveillé. L'acteur, la résolution et l'identité de cette opération restent simplifiés ; aucune API, clôture complète, checkpoint de lot ou interruption pendant l'enregistrement de l'arrêt ne sont testés.
+
 ## Indisponibilité réelle de la cible expérimentale
 
 Sur le portable Ubuntu, avec les bases et l'image `spike01-recovery` déjà disponibles, depuis la racine du dépôt :
