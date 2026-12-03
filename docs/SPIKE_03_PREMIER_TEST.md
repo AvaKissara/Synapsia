@@ -120,6 +120,16 @@ Ce scénario expérimental capture les octets source dans un objet `bytes`, vér
 
 La lecture utilise ici un dialecte et une validation simplifiés propres à la fixture, sans intégration au lecteur CSV complet ni au prototype Polars. L'expérience ne décide pas qu'une source modifiée reste autorisée : les contrôles d'identité et d'autorisation avant écriture restent obligatoires. La capture et l'artefact sont en mémoire dans un processus, sans reprise après interruption, mécanisme de publication durable ni preuve de protection du stockage. Le calcul d'empreinte ne protège pas contre une modification hostile simultanée du contenu et des métadonnées.
 
+## Reprise après interruption de processus
+
+```bash
+python3 scripts/experimental/spike03_disk_recovery.py
+```
+
+Quatre processus synthétiques sont interrompus volontairement avant et après publication de la capture et de l'artefact. Les fichiers temporaires ne sont pas considérés comme publiés. Un nouveau processus reconstruit les éléments absents et relit les données et références attendues ; une révision incompatible ou une capture altérée est refusée. Les tests vérifient également qu'un artefact publié corrompu n'est pas silencieusement reconstruit et qu'une reconstruction de capture refuse une source modifiée.
+
+Les fichiers et leur publication sont limités à un même dossier temporaire, avec `os.replace`. Les interruptions sont des sorties immédiates de processus à des points déterministes, pas une coupure d'alimentation : aucun `fsync`, garantie de durabilité système, concurrence de plusieurs producteurs ou protection contre la modification du stockage n'est démontré. Les résultats restent synthétiques, en mémoire pour chaque passe, et ne déclenchent aucune écriture métier. La reprise et les autorisations du produit restent à concevoir et qualifier.
+
 ## Mesures exploratoires du traitement en mémoire
 
 Après installation de Polars dans l'environnement virtuel décrit plus haut :
