@@ -150,6 +150,18 @@ Le premier cas démontre que modifier le fichier temporaire du gagnant modifie a
 
 L'empreinte attendue est fournie par le test : sa protection et son stockage fiable restent à concevoir. La détection ne protège pas les octets publiés et ne résout pas la modification ou la suppression par un autre acteur, ni l'autorisation de réutilisation. Le nettoyage ne découvre pas d'orphelins après redémarrage : il utilise uniquement les processus enfants et chemins connus du test ; aucune règle générale de collecte n'est établie. La protection des accès, la gestion d'erreurs d'E/S et la durabilité après panne système restent à qualifier.
 
+## Reçu d'intégrité et nettoyage après reprise
+
+```bash
+python3 scripts/experimental/spike03_trusted_receipt.py
+```
+
+Cette expérience utilise une base SQLite locale synthétique séparée du fichier d'artefact pour conserver un reçu contenant révision et empreinte. Deux processus sont interrompus après écriture de l'artefact, respectivement avant et après commit du reçu. Sans reçu, la réutilisation est refusée ; le scénario reconstruit alors le résultat attendu avant d'enregistrer un reçu. Après commit, un nouveau lecteur retrouve le reçu. Les répétitions identiques sont acceptées, les reçus incompatibles refusés, et une modification de l'artefact est détectée même si son empreinte interne a été recalculée.
+
+Un processus distinct de nettoyage reprend ensuite : si l'état du producteur est inconnu, il conserve son fichier temporaire. Le test parent confirme réellement la fin du processus enfant, puis enregistre une confirmation **simulée** ; le nettoyage supprime alors le seul fichier explicitement identifié, sans toucher à l'autre temporaire ni à l'artefact.
+
+SQLite sert uniquement de modèle expérimental ; ce n'est pas le PostgreSQL interne ni l'API du produit, et cette expérience ne tranche aucun choix d'architecture. La base et le système de fichiers ne sont pas dans une transaction commune. Le contrôle des permissions, l'authentification des producteurs, le rattachement fiable des chemins, la protection des reçus et la preuve de fin après un véritable redémarrage restent à concevoir. L'enregistrement de la confirmation est piloté par le test, sans service autonome. Pas de coupure d'alimentation ni de concurrence de nettoyage testée.
+
 ## Mesures exploratoires du traitement en mémoire
 
 Après installation de Polars dans l'environnement virtuel décrit plus haut :
