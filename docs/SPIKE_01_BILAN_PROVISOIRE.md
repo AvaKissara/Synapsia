@@ -48,6 +48,14 @@ Ces étapes sont des regroupements de travail, pas une estimation garantie du no
 
 ## Campagne de collecte proposée
 
+### Deuxième campagne du 3 décembre 2026
+
+Une deuxième campagne a été lancée depuis un dépôt propre au commit `0c7ca7eea9aff3bea4e16465d6f97243f9d95c7d`. L'utilisatrice rapporte que les douze scénarios sélectionnés ont terminé avec le code zéro. Les fichiers sont conservés sur le portable dans `.local/qualification/spike01/20261203T203848Z_e75d58/`.
+
+L'extrait communiqué du journal `09-coordinated-workers.log` confirme notamment l'arrêt conservé après commit cible incertain, puis la finalisation intégrée d'un checkpoint et de trois dispositions, dont deux rejets synthétiques : une répétition concurrente a attendu le verrou, et une répétition incompatible a été refusée sous verrou avant l'écriture du lot suivant. Les autres journaux complets de cette campagne n'ont pas tous été transmis ni revus individuellement.
+
+L'extrait d'environnement indique Linux WSL 2 `6.18.58.1-microsoft-standard-WSL2`, glibc `2.43`, Python hôte `3.14.4`, Docker Engine `29.10.1` et Compose `v5.8.1`. Les identifiants d'images de cette seconde collecte n'ont pas été communiqués dans l'extrait examiné ; ceux de la première campagne ci-dessous ne doivent pas lui être attribués sans vérification. La cible indisponible par arrêt du service reste un essai séparé. **Ces résultats ne qualifient pas SPIKE-01 dans son ensemble.**
+
 ### Campagne exécutée le 3 décembre 2026
 
 Une campagne a été exécutée à partir du dépôt propre au commit `147211a2dd82d3cf4e66b746d8df9fe629cd1321`. L'utilisatrice a communiqué un bilan indiquant que les douze scénarios sélectionnés ont terminé avec le code zéro. Les journaux détaillés sont conservés sur le portable dans `.local/qualification/spike01/20261203T201432Z_2d67d7/` ; ils n'ont pas tous été transmis ni revus individuellement pour ce bilan.
