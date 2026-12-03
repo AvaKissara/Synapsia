@@ -93,14 +93,12 @@ def worker(table_name, identity, row_a, row_b):
                     continue
                 query = sql.SQL("SELECT count(*) FROM {} WHERE execution = %s AND generation = %s "
                                 "AND attempt = %s AND session_token = %s AND batch = %s").format(table)
-                # Even if the stored tuple matched, a fresh physical connection
-                # has no session continuity and the previous token is unusable.
+                # The worker must reject this token even when the durable tuple
+                # remains current: the original physical session has ended.
                 still_current = internal.execute(query, (execution, generation, attempt, token, batch)).fetchone()[0]
-                if still_current:
-                    raise RuntimeError("Old tuple unexpectedly remains current after takeover")
                 target.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
                 holds_lock = False
-                print("STALE_DENIED", flush=True)
+                print("STALE_DENIED " + ("tuple_current" if still_current else "tuple_obsolete"), flush=True)
             elif command == "RELEASE":
                 if not holds_lock or not target.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,)).fetchone()[0]:
                     raise RuntimeError("Expected lock not held")
@@ -224,11 +222,77 @@ def run_case(terminate_session):
             internal.execute(sql.SQL("DROP TABLE {}").format(table))
 
 
+def run_continuity_case(crash_replacement):
+    table_name = "spike01_workers_" + uuid.uuid4().hex
+    table = sql.Identifier(table_name)
+    base = secrets.randbelow(2**61) * 2 + 1
+    password = Path("/run/secrets/target_writer_password").read_text(encoding="utf-8").strip()
+    workers = []
+    with internal_connect() as internal, admin_connect() as admin, connect(password) as control:
+        internal.execute(sql.SQL("CREATE TABLE {} (execution text PRIMARY KEY, generation integer NOT NULL, "
+                                 "attempt integer NOT NULL, session_token text, batch text, previous_resolution text)").format(table))
+        try:
+            internal.execute(sql.SQL("INSERT INTO {} (execution, generation, attempt) VALUES "
+                                     "('synthetic_execution', 1, 1)").format(table))
+            a = Worker(table_name, "A", base, base + 1)
+            workers.append(a)
+            b = Worker(table_name, "B", base, base + 1)
+            workers.append(b)
+            a.command("TRY", "LOCKED")
+            pid = int(a.command("CLAIM", "AUTHORIZED").split()[1])
+            a.suspend()
+            expect(admin.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone(), (True,),
+                   "L'administrateur termine la session synthétique de A")
+            expect(admin.execute("SELECT count(*) FROM pg_stat_activity WHERE pid = %s", (pid,)).fetchone(),
+                   (0,), "La fin de session de A est confirmée")
+            if not crash_replacement:
+                a.resume()
+                a.command("PING", "LOST")
+                a.command("RECONNECT_STALE", "STALE_DENIED tuple_current")
+                expect(internal.execute(sql.SQL("SELECT generation, attempt FROM {}").format(table)).fetchone(),
+                       (1, 1), "Le refus est appliqué même si l'ancienne génération reste courante")
+                b.command("TRY", "LOCKED")
+            else:
+                b.command("TRY", "LOCKED")
+                # Abruptly interrupt B before it records the takeover.
+                b.proc.kill()
+                b.proc.wait(timeout=5)
+                print("OK Worker B interrompu avant transfert d'autorité", flush=True)
+                expect(internal.execute(sql.SQL("SELECT generation, attempt FROM {}").format(table)).fetchone(),
+                       (1, 1), "Aucun transfert d'autorité n'a été enregistré")
+                # Direct process death closes the target connection. The lock
+                # attempt is fail-closed if the server has not yet observed it.
+                replacement = Worker(table_name, "B", base, base + 1)
+                workers.append(replacement)
+                replacement.command("TRY", "LOCKED")
+                b = replacement
+            b.command("TAKEOVER", "TAKEN_OVER absent")
+            b.command("WRITE", "WRITTEN")
+            b.command("RELEASE", "RELEASED")
+            if crash_replacement:
+                a.resume()
+                a.command("PING", "LOST")
+                a.command("RECONNECT_STALE", "STALE_DENIED tuple_obsolete")
+            expect(control.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s", (base,)).fetchone(),
+                   None, "Aucun effet du lot A n'est visible")
+            expect(control.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s", (base + 1,)).fetchone(),
+                   ("synthetic_b",), "L'effet du lot B est confirmé indépendamment")
+            print(f"Identifiants synthétiques : {base}, {base + 1}", flush=True)
+        finally:
+            for item in workers:
+                item.close()
+            internal.execute(sql.SQL("DROP TABLE {}").format(table))
+
+
 def main():
     print("CAS 1 — Réveil de A avec sa session et son lot autorisé", flush=True)
     run_case(False)
     print("CAS 2 — Réveil de A après fin de session et reprise de B", flush=True)
     run_case(True)
+    print("CAS 3 — Reconnexion de A avant reprise, ancienne génération encore courante", flush=True)
+    run_continuity_case(False)
+    print("CAS 4 — Interruption de B avant transfert d'autorité", flush=True)
+    run_continuity_case(True)
     print("Prototype intégré expérimental ; SPIKE-01 reste non qualifié.", flush=True)
 
 
