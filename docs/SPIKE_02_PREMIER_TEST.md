@@ -101,3 +101,13 @@ python3 scripts/experimental/spike02_broker_persistence.py
 Le script publie deux messages persistants et confirmés dans une file durable dédiée, puis vérifie qu'ils y attendent. Il arrête et redémarre temporairement **le service Compose expérimental `rabbitmq`** et vérifie que les deux identifiants et contenus sont retrouvés, sans doublon, avant de les acquitter. Son volume est conservé. Ne pas lancer pendant une autre expérience ou un travail utilisant ce broker.
 
 Il s'agit d'un arrêt gracieux du service, pas d'un crash brutal, d'une panne disque ou d'un test de réplication. Aucun worker n'est interrompu avec une livraison non acquittée. La file, l'exchange et la table sont dédiés au test ; la topologie est supprimée après vérification réussie. En cas d'échec ou d'interruption, des ressources `synapsia.spike02.persistence` peuvent subsister ; ne pas supprimer d'autres ressources. Le script tente de redémarrer le service en cas d'erreur, mais une interruption brutale peut l'empêcher : si nécessaire, lancer `docker compose start rabbitmq` et vérifier `docker compose ps`. Toute erreur est non concluante.
+
+## Redélivrance avant ou après commit de la prise en charge
+
+```bash
+docker compose --profile tools run --rm --no-deps spike02-messaging /workspace/spike02_unacked_redelivery.py
+```
+
+Dans deux cas indépendants, un worker reçoit un message sans l'acquitter et prépare une prise en charge interne. Il est interrompu avant le commit dans le premier cas, puis après le commit mais toujours avant l'acquittement dans le second. Le coordinateur attend que RabbitMQ redélivre le message avec l'indicateur `redelivered`, puis crée ou retrouve la prise en charge dans une transaction avant d'acquitter. Il vérifie qu'un seul identifiant et une seule prise en charge persistent dans chaque cas.
+
+La fin du worker est confirmée par le coordinateur. Dans le second cas, retrouver la prise en charge ne démontre pas à lui seul sa récupération effective après crash ; celle-ci est étudiée séparément dans le scénario de récupération après acquittement. Le test ne redémarre pas RabbitMQ, ne réalise aucune écriture cible et ne remplace ni le récupérateur réel ni ses règles d'autorité. Une interruption peut laisser des ressources expérimentales préfixées `synapsia.spike02` ou `spike02_`. Toute erreur est non concluante.
