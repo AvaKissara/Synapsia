@@ -121,3 +121,13 @@ docker compose --profile tools run --rm --no-deps spike02-messaging /workspace/s
 Un premier worker persiste une prise en charge puis est interrompu avant acquittement. Un second consommateur reçoit la redélivrance, retrouve cette prise en charge sans la dupliquer et acquitte le message ; le coordinateur l'interrompt ensuite et vérifie que la file ne fournit pas de nouvelle livraison. Il reprend alors le travail initial depuis PostgreSQL avec une nouvelle génération ; une inspection répétée ne le reprend pas une seconde fois. Une seule entrée d'inbox et une seule prise en charge doivent subsister.
 
 Le coordinateur confirme explicitement la fin des deux processus avant de lancer la récupération. Le transfert testé concerne seulement l'état interne : il ne prouve pas l'exclusion des écritures cible, n'utilise pas le verrou SPIKE-01 et ne réalise aucune migration. Le récupérateur reste un appel du script, sans service durable ni planification réelle. La topologie et les tables sont supprimées en fin normale ; une interruption peut laisser des ressources expérimentales. Toute erreur est non concluante.
+
+## Confirmation avec routage vers une mauvaise file
+
+```bash
+docker compose --profile tools run --rm --no-deps spike02-messaging /workspace/spike02_wrong_route.py
+```
+
+Deux files expérimentales sont créées, mais seule la mauvaise est liée à la clé de routage. Une publication `mandatory` est confirmée sans retour : le test constate que la file attendue est vide et que l'autre file a reçu l'événement, puis enregistre un état bloqué. Il corrige la topologie de test, republie avec le même identifiant et vérifie le contenu dans la file attendue. Les messages et les ressources sont exclusivement synthétiques ; les deux files, l'exchange et la table sont supprimés en fin normale.
+
+L'observation directe des deux files est possible car ce test les contrôle et qu'aucun autre consommateur n'y accède. Ce n'est pas un mécanisme général de détection de mauvaise route en production : `mandatory` et une confirmation n'identifient pas la file destinataire, et une lecture dans la file attendue peut entrer en concurrence avec de vrais consommateurs. La stratégie réelle de validation de topologie reste à concevoir. La première livraison est acquittée dans la mauvaise file par le test ; la republication n'est pas une preuve d'absence d'effet côté consommateur réel. Une interruption peut laisser des ressources expérimentales ; toute erreur est non concluante.
