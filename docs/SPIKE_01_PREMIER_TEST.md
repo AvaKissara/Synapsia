@@ -240,6 +240,8 @@ Le huitième cas coupe, via le proxy local, la connexion cible du remplaçant pe
 
 Le neuvième cas intercepte la confirmation d'un commit cible et enregistre une intention d'arrêt après l'engagement du lot. Après interruption du worker, un remplaçant prend le verrou et résout la ligne présente et conforme avec origine incertaine ; deux tentatives d'engagement du lot suivant sont refusées. L'arrêt et la résolution sont relus dans l'état interne, les effets cible sont vérifiés indépendamment et l'ancien worker est réveillé. L'acteur, la résolution et l'identité de cette opération restent simplifiés ; aucune API, clôture complète, checkpoint de lot ou interruption pendant l'enregistrement de l'arrêt ne sont testés.
 
+Le dixième cas relie la perte de confirmation cible, le réveil d'un ancien worker et la finalisation d'une disposition et d'un checkpoint simplifiés. Le remplaçant ne peut engager ni écrire le lot suivant avant finalisation. Une transaction interne préparée puis interrompue laisse les deux faits absents ; une seconde les enregistre ensemble, puis le remplaçant peut engager et écrire le lot suivant. Les lignes sont vérifiées par une connexion distincte. Ce cas ne teste qu'une disposition et ne remplace pas un bilan multi-lignes, les compteurs ou les règles d'arrêt.
+
 ## Indisponibilité réelle de la cible expérimentale
 
 Sur le portable Ubuntu, avec les bases et l'image `spike01-recovery` déjà disponibles, depuis la racine du dépôt :
