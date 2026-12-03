@@ -162,6 +162,20 @@ Un processus distinct de nettoyage reprend ensuite : si l'état du producteur es
 
 SQLite sert uniquement de modèle expérimental ; ce n'est pas le PostgreSQL interne ni l'API du produit, et cette expérience ne tranche aucun choix d'architecture. La base et le système de fichiers ne sont pas dans une transaction commune. Le contrôle des permissions, l'authentification des producteurs, le rattachement fiable des chemins, la protection des reçus et la preuve de fin après un véritable redémarrage restent à concevoir. L'enregistrement de la confirmation est piloté par le test, sans service autonome. Pas de coupure d'alimentation ni de concurrence de nettoyage testée.
 
+## Reçus PostgreSQL : concurrence et commit incertain
+
+Sur l'environnement Docker expérimental, après préparation des secrets locaux :
+
+```bash
+docker compose up -d postgres-internal
+docker compose build spike02-admission
+docker compose --profile tools run --rm --no-deps spike02-admission /workspace/spike03_pg_receipt.py
+```
+
+Le scénario utilise une table synthétique au nom aléatoire dans PostgreSQL interne et un artefact temporaire. Deux transactions concurrentes sont synchronisées par l'observation de `pg_blocking_pids` : même révision, révision incompatible et rollback du premier producteur. Ensuite, un proxy coupe le canal avant le commit puis intercepte la réponse COMMIT dans un second cas ; une nouvelle transaction répète le reçu et contrôle l'unicité. L'artefact est vérifié depuis des octets lus une fois et une altération est refusée. La table est supprimée en fin normale ; une interruption brutale peut la laisser en place.
+
+Ce test utilise le compte administrateur expérimental, sans API NestJS ni autorisations du produit. Le fichier et PostgreSQL restent deux ressources distinctes, sans transaction atomique commune. Le proxy et les cas d'interruption sont contrôlés, sans panne d'alimentation, nettoyage après redémarrage ni preuve de fin de producteur. La protection de l'empreinte et la politique de reconstruction demeurent à concevoir ; ce scénario ne qualifie pas SPIKE-03.
+
 ## Mesures exploratoires du traitement en mémoire
 
 Après installation de Polars dans l'environnement virtuel décrit plus haut :
