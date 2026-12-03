@@ -100,6 +100,20 @@ Dans un dossier temporaire synthétique, ce scénario capture les octets après 
 
 La publication utilise `os.replace` dans un seul dossier et processus, sans simuler une coupure d'alimentation ni démontrer la durabilité après crash système. Les empreintes détectent les modifications accidentelles de ce scénario, elles ne constituent pas une authentification contre une modification hostile des métadonnées et du contenu. La source peut encore changer après sa dernière vérification : ce prototype ne garantit pas l'immuabilité concurrente ni la protection physique du stockage. Il charge source et artefact en mémoire et ne couvre ni nettoyage d'orphelins, ni concurrence, ni les véritables artefacts du produit.
 
+## Mesures exploratoires du traitement en mémoire
+
+Après installation de Polars dans l'environnement virtuel décrit plus haut :
+
+```bash
+.local/spike03/venv/bin/python scripts/experimental/spike03_measure.py
+```
+
+Le script génère deux CSV synthétiques déterministes de 100 000 lignes et 12 colonnes dans un dossier temporaire : clés uniques, puis 1 000 clés répétées. Pour chaque fichier, il exécute un échauffement et trois mesures dans des processus distincts. Il contrôle l'empreinte avant et après lecture, vérifie toutes les valeurs et références contre la définition déterministe, puis vérifie le nombre de groupes et de lignes en doublon. Une erreur rend la campagne non concluante. Les temps utilisent `perf_counter` ; les résultats JSON, dont les minima, médianes et maxima, sont conservés dans `.local/spike03/measurements/`.
+
+Les temps séparent lecture CSV, vérification, création du DataFrame avec `trim`, et groupement. Sur Linux, le pic RSS concerne le processus entier de chaque parcours et inclut Python et Polars ; il ne s'agit pas de la mémoire agrégée des services. Le rapport indique aussi les empreintes, tailles de fichiers, versions, état Git et processeurs accessibles. Les fichiers source temporaires sont supprimés à la fin ; leur taille ne mesure pas un pic de stockage total. Pour un contrôle rapide de l'outillage, `--rows 2000` utilise les deux scénarios à petite échelle.
+
+Ces fichiers n'étant pas la fixture D10-R figée, cette expérience ne mesure ni les conversions complètes, ni une migration avec cible, ni les performances de bout en bout. L'échauffement n'est pas une mesure de démarrage froid ; la mémoire agrégée et le stockage maximal restent à mesurer. Les contrôles d'empreinte encadrent la lecture mais ne garantissent pas l'immuabilité contre toute modification concurrente.
+
 ## Travail restant
 
 Compléter les cas de clés composites, de conversions et de transformations, puis appliquer les limites aux chemins réels de simulation et d'exécution. Comparer les stratégies Python/Polars envisagées, tester les artefacts et mesurer temps, mémoire et stockage sur charges nominales et défavorables. Les cas présents ne constituent ni une campagne de performance ni une qualification ER-01.
