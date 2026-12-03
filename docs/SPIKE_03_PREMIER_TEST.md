@@ -51,6 +51,16 @@ Les fichiers sont placés dans `.local/spike03/numeric/` ; le générateur refus
 
 Ces exemples ne démontrent ni les règles complètes de conversion du produit, ni les conversions ou collations d'une base cible. Les deux clés Unicode de séquences distinctes restent distinctes dans ce candidat Python, sans préjuger de la collation PostgreSQL. Polars et les performances ne sont pas évalués.
 
+## Limites de transformation
+
+```bash
+python3 scripts/experimental/spike03_transform_limits.py
+```
+
+Ce prototype indépendant teste 10/11 opérations, des paramètres ASCII et multioctets à 16 384/16 385 octets, des sorties à 65 536/65 537 octets, les expansions successives et le dépassement sur une valeur utilisée comme clé. Il vérifie chaque étape, même si une opération ultérieure réduirait la valeur. Les attentes sont écrites explicitement dans le scénario. Pour `replace`, le nombre d'occurrences et la taille UTF-8 prévue sont calculés avant la construction du résultat ; un test vérifie que le remplacement n'est pas appelé en cas de dépassement.
+
+Les opérations `append` et `replace` sont des outils de test, pas un catalogue validé. La recherche vide est ici signalée comme non prise en charge : ce choix expérimental ne décide pas de son comportement produit. Les entrées de ces scénarios sont petites et construites en mémoire ; ni la mémoire agrégée, ni les autres opérations, ni les chemins réels de simulation et d'exécution ne sont qualifiés.
+
 ## Travail restant
 
-Compléter les cas de clés composites et de conversions, tester paramètres et valeurs transformées aux bornes ENF-017, ainsi que les erreurs de configuration et expansions. Puis comparer les stratégies Python/Polars envisagées, tester les artefacts et mesurer temps, mémoire et stockage sur charges nominales et défavorables. Les cas présents ne constituent ni une campagne de performance ni une qualification ER-01.
+Compléter les cas de clés composites, de conversions et de transformations, puis appliquer les limites aux chemins réels de simulation et d'exécution. Comparer les stratégies Python/Polars envisagées, tester les artefacts et mesurer temps, mémoire et stockage sur charges nominales et défavorables. Les cas présents ne constituent ni une campagne de performance ni une qualification ER-01.
