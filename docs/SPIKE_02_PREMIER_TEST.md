@@ -87,3 +87,17 @@ Le script tente de redémarrer le service en cas d'erreur ; une interruption bru
 Une première exécution au commit `35596b7` a arrêté puis redémarré le broker, mais la phase d'indisponibilité a échoué avec `gaierror` avant la vérification des compteurs : son résultat est non concluant. Le scénario prend désormais aussi en compte cette erreur DNS, uniquement autour de la connexion à RabbitMQ ; toute erreur de connexion à PostgreSQL reste un échec du test. La phase d'indisponibilité corrigée a ensuite réussi au commit `5be6175`.
 
 Au commit `5be6175`, les deux échecs de connexion pendant l'arrêt ont été enregistrés sans consommer de tentative métier ; après redémarrage, l'état en attente a été retrouvé, mais la connexion AMQP a échoué (`AMQPConnectionError`). Le résultat global reste non concluant. Le contrôle `rabbitmq-diagnostics ping` peut réussir avant que la connexion AMQP soit utilisable ; une attente bornée d'une connexion authentifiée a été ajoutée pour tester cette hypothèse. Si elle expire, le test reste non concluant et le diagnostic doit se poursuivre.
+
+L'exécution rapportée au commit `0c59d28` a ensuite réussi les deux phases : les deux échecs de connexion ont laissé le compteur métier à zéro, puis une connexion AMQP authentifiée a permis la publication après redémarrage. Cette observation ne démontre pas à elle seule la cause précise de l'échec précédent.
+
+## Messages confirmés avant redémarrage du broker
+
+Depuis Ubuntu à la racine du dépôt, après construction de `spike02-messaging` :
+
+```bash
+python3 scripts/experimental/spike02_broker_persistence.py
+```
+
+Le script publie deux messages persistants et confirmés dans une file durable dédiée, puis vérifie qu'ils y attendent. Il arrête et redémarre temporairement **le service Compose expérimental `rabbitmq`** et vérifie que les deux identifiants et contenus sont retrouvés, sans doublon, avant de les acquitter. Son volume est conservé. Ne pas lancer pendant une autre expérience ou un travail utilisant ce broker.
+
+Il s'agit d'un arrêt gracieux du service, pas d'un crash brutal, d'une panne disque ou d'un test de réplication. Aucun worker n'est interrompu avec une livraison non acquittée. La file, l'exchange et la table sont dédiés au test ; la topologie est supprimée après vérification réussie. En cas d'échec ou d'interruption, des ressources `synapsia.spike02.persistence` peuvent subsister ; ne pas supprimer d'autres ressources. Le script tente de redémarrer le service en cas d'erreur, mais une interruption brutale peut l'empêcher : si nécessaire, lancer `docker compose start rabbitmq` et vérifier `docker compose ps`. Toute erreur est non concluante.
