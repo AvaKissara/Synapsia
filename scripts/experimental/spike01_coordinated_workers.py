@@ -750,13 +750,16 @@ def run_checkpoint_case():
     with internal_connect() as internal, admin_connect() as admin, connect(password) as control:
         internal.execute(sql.SQL("CREATE TABLE {} (execution text PRIMARY KEY, generation integer NOT NULL, "
                                  "attempt integer NOT NULL, session_token text, batch text, previous_resolution text, "
-                                 "checkpoint boolean NOT NULL DEFAULT false)").format(table))
+                                 "checkpoint boolean NOT NULL DEFAULT false, reject_count integer NOT NULL DEFAULT 0)").format(table))
         try:
             internal.execute(sql.SQL("CREATE TABLE {} (line_id bigint PRIMARY KEY, disposition text NOT NULL)")
                              .format(dispositions))
             try:
                 internal.execute(sql.SQL("INSERT INTO {} (execution, generation, attempt) VALUES "
                                          "('synthetic_execution', 1, 1)").format(table))
+                # Synthetic target fixtures representing two separate divergent keys.
+                control.execute("INSERT INTO public.experimental_clients (client_id, name) VALUES (%s, %s), (%s, %s)",
+                                (base + 3, "synthetic_divergent_1", base + 4, "synthetic_divergent_2"))
                 a = Worker(table_name, "A", base, base + 1)
                 workers.append(a)
                 d = Worker(table_name, "D", base, base + 1)
@@ -778,6 +781,10 @@ def run_checkpoint_case():
                 workers.append(c)
                 c.command("TRY", "LOCKED")
                 c.command("RESOLVE_CHECKPOINT", "CHECKPOINT_RESOLUTION_RECORDED")
+                expect(control.execute("SELECT client_id, name FROM public.experimental_clients "
+                                       "WHERE client_id IN (%s, %s) ORDER BY client_id", (base + 3, base + 4)).fetchall(),
+                       [(base + 3, "synthetic_divergent_1"), (base + 4, "synthetic_divergent_2")],
+                       "Les deux valeurs divergentes sont constatées indépendamment")
                 c.command("AUTHORIZE_AFTER_CHECKPOINT", "CHECKPOINT_AUTH_DENIED")
                 c.command("WRITE_GATED", "CHECKPOINT_WRITE_DENIED")
                 # Finalization is tested on its own connection while C retains
@@ -787,12 +794,14 @@ def run_checkpoint_case():
                     interrupted.execute("BEGIN")
                     interrupted.execute(sql.SQL("INSERT INTO {} VALUES (%s, 'present_conforme_origine_incertaine')")
                                         .format(dispositions), (base + 1,))
-                    interrupted.execute(sql.SQL("UPDATE {} SET checkpoint = true WHERE execution = 'synthetic_execution'")
+                    interrupted.execute(sql.SQL("INSERT INTO {} VALUES (%s, 'rejet_divergence'), (%s, 'rejet_divergence')")
+                                        .format(dispositions), (base + 3, base + 4))
+                    interrupted.execute(sql.SQL("UPDATE {} SET checkpoint = true, reject_count = 2 WHERE execution = 'synthetic_execution'")
                                         .format(table))
                 finally:
                     interrupted.close()
-                expect(internal.execute(sql.SQL("SELECT checkpoint FROM {}").format(table)).fetchone(),
-                       (False,), "Le checkpoint non validé est absent")
+                expect(internal.execute(sql.SQL("SELECT checkpoint, reject_count FROM {}").format(table)).fetchone(),
+                       (False, 0), "Le checkpoint et le compteur non validés sont absents")
                 expect(internal.execute(sql.SQL("SELECT count(*) FROM {}").format(dispositions)).fetchone(),
                        (0,), "La disposition non validée est absente")
                 c.command("WRITE_GATED", "CHECKPOINT_WRITE_DENIED")
@@ -800,29 +809,39 @@ def run_checkpoint_case():
                 try:
                     internal.execute(sql.SQL("INSERT INTO {} VALUES (%s, 'present_conforme_origine_incertaine')")
                                      .format(dispositions), (base + 1,))
-                    internal.execute(sql.SQL("UPDATE {} SET checkpoint = true WHERE execution = 'synthetic_execution' "
+                    internal.execute(sql.SQL("INSERT INTO {} VALUES (%s, 'rejet_divergence'), (%s, 'rejet_divergence')")
+                                     .format(dispositions), (base + 3, base + 4))
+                    count = internal.execute(sql.SQL("SELECT count(*) FROM {} WHERE disposition = 'rejet_divergence'")
+                                             .format(dispositions)).fetchone()[0]
+                    internal.execute(sql.SQL("UPDATE {} SET checkpoint = true, reject_count = %s WHERE execution = 'synthetic_execution' "
                                              "AND previous_resolution = 'present_conforme_origine_incertaine'")
-                                     .format(table))
+                                     .format(table), (count,))
                     internal.execute("COMMIT")
                 except Exception:
                     internal.execute("ROLLBACK")
                     raise
-                expect(internal.execute(sql.SQL("SELECT checkpoint FROM {}").format(table)).fetchone(),
-                       (True,), "Le checkpoint est persisté")
+                expect(internal.execute(sql.SQL("SELECT checkpoint, reject_count FROM {}").format(table)).fetchone(),
+                       (True, 2), "Le checkpoint et les deux rejets distincts sont persistés")
                 expect(internal.execute(sql.SQL("SELECT disposition FROM {} WHERE line_id = %s").format(dispositions),
                                         (base + 1,)).fetchone(), ("present_conforme_origine_incertaine",),
                        "La disposition correspondante est persistée")
+                expect(internal.execute(sql.SQL("SELECT count(*) FROM {} WHERE disposition = 'rejet_divergence'")
+                                        .format(dispositions)).fetchone(), (2,), "Les deux rejets sont persistés")
                 c.command("AUTHORIZE_AFTER_CHECKPOINT", "CHECKPOINT_AUTHORIZED")
                 c.command("WRITE_GATED", "CHECKPOINT_WRITE_DONE")
                 expect(control.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s", (base + 1,)).fetchone(),
                        ("synthetic_b",), "La ligne du lot incertain reste présente")
                 expect(control.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s", (base + 2,)).fetchone(),
                        ("synthetic_next",), "Le lot suivant n'écrit qu'après finalisation")
+                expect(control.execute("SELECT client_id, name FROM public.experimental_clients "
+                                       "WHERE client_id IN (%s, %s) ORDER BY client_id", (base + 3, base + 4)).fetchall(),
+                       [(base + 3, "synthetic_divergent_1"), (base + 4, "synthetic_divergent_2")],
+                       "Les lignes divergentes restent inchangées")
                 c.command("RELEASE", "RELEASED")
                 a.resume()
                 a.command("PING", "LOST")
                 a.command("RECONNECT_STALE", "STALE_DENIED tuple_obsolete")
-                print(f"Identifiants synthétiques : {base}, {base + 1}, {base + 2}", flush=True)
+                print(f"Identifiants synthétiques : {base}, {base + 1}, {base + 2}, {base + 3}, {base + 4}", flush=True)
             finally:
                 for item in workers:
                     item.close()
