@@ -128,6 +128,21 @@ services:
     networks:
       - experimental
 
+  spike02-admission:
+    build:
+      context: .
+      dockerfile: infrastructure/experimental/spike01-python.Dockerfile
+    profiles: ["tools"]
+    working_dir: /workspace
+    volumes:
+      - ./scripts/experimental:/workspace:ro
+    secrets:
+      - internal_db_password
+    entrypoint: ["python"]
+    command: ["/workspace/spike02_admission.py"]
+    networks:
+      - experimental
+
 networks:
   experimental:
     internal: true
