@@ -212,4 +212,16 @@ Le troisième cas réveille A après la perte de session mais avant la reprise d
 
 Ce prototype utilise directement un compte interne administrateur, sans API, authentification interservices, arrêt ni révocation ; le jeton de session est un repère expérimental, pas une preuve indépendante de continuité. Le refus après reconnexion est une branche explicite du prototype et ne prouve pas l'absence de chemin contournant ce contrôle dans un worker réel. Le transfert d'autorité, la résolution et l'écriture ne constituent pas encore le protocole métier complet : aucune panne pendant sa transaction interne, aucun checkpoint durable de lot et aucune reprise de commit incertain ne sont testés. La vérification avant écriture ne constitue pas à elle seule un mécanisme de fencing. Les opérations utilisent `sslmode=disable` uniquement dans le réseau expérimental isolé. Les tables internes sont supprimées en fin de test ; les lignes cibles synthétiques demeurent. Une interruption peut laisser une table interne ; toute erreur est non concluante.
 
+## Deux interruptions du transfert d'autorité
+
+Avec l'image `spike01-coordination` construite :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-coordination /workspace/spike01_transfer_crash.py
+```
+
+Le script prépare un état interne synthétique puis lance un worker B distinct qui prend le verrou cible et prépare son transfert d'autorité dans une transaction interne. Le premier cas interrompt B avant le commit ; une connexion indépendante confirme que l'ancienne génération reste persistée. Le second interrompt B après confirmation du commit, avant toute écriture cible ; la nouvelle génération reste persistée. Dans les deux cas, la reprise acquiert le verrou, vérifie l'absence de la ligne du lot précédent, enregistre sa résolution et une nouvelle génération, puis écrit une ligne contrôlée indépendamment.
+
+Le travail initial et l'absence du lot précédent sont des fixtures ; ce script ne réutilise pas les workers complets du scénario précédent. Il ne teste pas une confirmation interne perdue, un ancien worker réveillé, une résolution non établie ou une modification concurrente d'autorité. Le compte interne administrateur sert uniquement à l'expérimentation ; la table est supprimée en fin de test et les lignes cibles synthétiques restent présentes. Toute erreur est non concluante.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
