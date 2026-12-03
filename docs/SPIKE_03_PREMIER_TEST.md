@@ -90,6 +90,16 @@ Le prototype vérifie les 21 fixtures avec le candidat CSV Python et leurs atten
 
 Ce n'est pas encore une stratégie de production : le lecteur Python et les DataFrames conservent les données en mémoire, et le fichier est lu plusieurs fois après vérification de son empreinte sans garantie d'immuabilité entre lectures. Le nom `__logical_number` est réservé dans ce seul prototype ; cette restriction n'est pas une règle produit. Les limites de transformation, ressources, artefacts et chemins de simulation/exécution restent à intégrer et qualifier. Toute divergence constatée arrête le script avec un code non nul.
 
+## Identité et artefact expérimental
+
+```bash
+python3 scripts/experimental/spike03_artifact_identity.py
+```
+
+Dans un dossier temporaire synthétique, ce scénario capture les octets après vérification de leur empreinte, construit un résultat à partir de cette capture, puis teste l'interruption avant publication, le refus d'une source modifiée et la reconstruction. Avant réutilisation, il compare l'identité de la source, la révision, le dialecte, la version de sémantique et l'empreinte du contenu de l'artefact. Les changements de ces paramètres et une altération du résultat sont refusés. Un fichier temporaire n'est pas considéré comme un artefact complet ; un test couvre aussi la conservation d'un résultat précédemment publié.
+
+La publication utilise `os.replace` dans un seul dossier et processus, sans simuler une coupure d'alimentation ni démontrer la durabilité après crash système. Les empreintes détectent les modifications accidentelles de ce scénario, elles ne constituent pas une authentification contre une modification hostile des métadonnées et du contenu. La source peut encore changer après sa dernière vérification : ce prototype ne garantit pas l'immuabilité concurrente ni la protection physique du stockage. Il charge source et artefact en mémoire et ne couvre ni nettoyage d'orphelins, ni concurrence, ni les véritables artefacts du produit.
+
 ## Travail restant
 
 Compléter les cas de clés composites, de conversions et de transformations, puis appliquer les limites aux chemins réels de simulation et d'exécution. Comparer les stratégies Python/Polars envisagées, tester les artefacts et mesurer temps, mémoire et stockage sur charges nominales et défavorables. Les cas présents ne constituent ni une campagne de performance ni une qualification ER-01.
