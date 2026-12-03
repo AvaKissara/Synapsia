@@ -38,6 +38,8 @@ La sortie des essais a été examinée dans la conversation ; les fichiers de so
 
 La révocation avant engagement a été testée dans un modèle de worker distinct du prototype de reprise. L'arrêt après engagement et la finalisation multi-lignes ont depuis été combinés séparément avec un commit cible incertain. Le contrôle de répétition incompatible est orchestré sous verrou dans le test ; il n'est pas encore implémenté dans une API métier. La campagne détaillée ci-dessous précède ces derniers changements et ne les prouve pas.
 
+Une revue ultérieure a identifié une limite plus précise du test de reconnexion : avant l'ajout du contrôle commun de continuité, la commande spéciale de diagnostic refusait l'ancien jeton, mais le chemin normal d'écriture n'était pas exercé dans ce cas et pouvait accepter le tuple encore courant après reconnexion. La campagne précédente ne prouve donc pas cette protection. Le prototype a été modifié pour lier localement l'autorisation à l'objet de connexion et tester la commande normale après reconnexion ; ce correctif doit être exécuté et reste distinct d'une garantie du futur produit.
+
 ## Prochaine tranche proposée
 
 1. Rejouer la campagne de collecte sur le commit courant et examiner ses journaux ; elle inclura la version récente du prototype coordonné, mais pas automatiquement tous les scénarios isolés ni l'arrêt réel de la cible.

@@ -37,6 +37,15 @@ def worker(table_name, identity, row_a, row_b):
     target = connect(password, target_proxy.port, "127.0.0.1") if target_proxy else connect(password)
     internal = internal_connect()
     holds_lock = False
+    authorized_target = None
+
+    def valid_authority():
+        if not holds_lock or authorized_target is not target:
+            return False
+        query = sql.SQL("SELECT count(*) FROM {} WHERE execution = %s AND generation = %s "
+                        "AND attempt = %s AND session_token = %s AND batch = %s").format(table)
+        return internal.execute(query, (execution, generation, attempt, token, batch)).fetchone() == (1,)
+
     try:
         print("READY", flush=True)
         for line in sys.stdin:
@@ -52,6 +61,7 @@ def worker(table_name, identity, row_a, row_b):
                 result = internal.execute(query, (token, batch, execution, generation, attempt)).fetchone()
                 if result != (generation,):
                     raise RuntimeError("Initial authority denied")
+                authorized_target = target
                 pid = target.execute("SELECT pg_backend_pid()").fetchone()[0]
                 print(f"AUTHORIZED {pid}", flush=True)
             elif command == "TAKEOVER":
@@ -68,6 +78,7 @@ def worker(table_name, identity, row_a, row_b):
                                 "AND attempt = 1 AND batch = 'batch_a' RETURNING generation").format(table)
                 if internal.execute(query, (token, resolution, execution)).fetchone() != (2,):
                     raise RuntimeError("Takeover authority denied")
+                authorized_target = target
                 print("TAKEN_OVER " + resolution, flush=True)
             elif command == "TAKEOVER_UNCERTAIN":
                 if not holds_lock or identity != "B":
@@ -129,6 +140,8 @@ def worker(table_name, identity, row_a, row_b):
                                 "AND previous_resolution IN ('absent', 'present_conforme_origine_incertaine', 'rejet_divergence') "
                                 "RETURNING generation").format(table)
                 result = internal.execute(query, (token, execution)).fetchone()
+                if result:
+                    authorized_target = target
                 print("NEW_BATCH_ENGAGED" if result else "NEW_BATCH_DENIED", flush=True)
             elif command == "LOSE_TARGET":
                 if identity != "D" or target_proxy is None or not holds_lock:
@@ -169,6 +182,7 @@ def worker(table_name, identity, row_a, row_b):
                                 "RETURNING generation").format(table)
                 if internal.execute(query, (token, resolution, execution)).fetchone() != (3,):
                     raise RuntimeError("Next takeover precondition failed")
+                authorized_target = target
                 print("TAKEN_OVER_NEXT " + resolution, flush=True)
             elif command == "RESOLVE_STOP":
                 if not holds_lock or identity != "C":
@@ -194,9 +208,7 @@ def worker(table_name, identity, row_a, row_b):
             elif command == "WRITE_UNCERTAIN":
                 if not holds_lock or identity != "D" or target_proxy is None:
                     raise RuntimeError("Invalid uncertain target commit")
-                query = sql.SQL("SELECT count(*) FROM {} WHERE execution = %s AND generation = %s "
-                                "AND attempt = %s AND session_token = %s AND batch = %s").format(table)
-                if internal.execute(query, (execution, generation, attempt, token, batch)).fetchone() != (1,):
+                if not valid_authority():
                     raise RuntimeError("Target write authority denied")
                 target.execute("BEGIN")
                 target.execute("INSERT INTO public.experimental_clients (client_id, name) VALUES (%s, %s)",
@@ -216,7 +228,8 @@ def worker(table_name, identity, row_a, row_b):
                     raise RuntimeError("Gated write without target lock")
                 query = sql.SQL("SELECT count(*) FROM {} WHERE execution = %s AND generation = %s "
                                 "AND attempt = %s AND session_token = %s AND batch = %s AND checkpoint").format(table)
-                if internal.execute(query, (execution, generation, attempt, token, batch)).fetchone() != (1,):
+                if (not valid_authority() or
+                        internal.execute(query, (execution, generation, attempt, token, batch)).fetchone() != (1,)):
                     print("CHECKPOINT_WRITE_DENIED", flush=True)
                     continue
                 target.execute("INSERT INTO public.experimental_clients (client_id, name) VALUES (%s, %s)",
@@ -245,11 +258,10 @@ def worker(table_name, identity, row_a, row_b):
                 if internal.execute(query, (token, execution)).fetchone() != (3,):
                     print("CHECKPOINT_AUTH_DENIED", flush=True)
                 else:
+                    authorized_target = target
                     print("CHECKPOINT_AUTHORIZED", flush=True)
             elif command == "WRITE":
-                query = sql.SQL("SELECT count(*) FROM {} WHERE execution = %s AND generation = %s "
-                                "AND attempt = %s AND session_token = %s AND batch = %s").format(table)
-                if not holds_lock or internal.execute(query, (execution, generation, attempt, token, batch)).fetchone() != (1,):
+                if not valid_authority():
                     print("DENIED", flush=True)
                     continue
                 row_id, value = {"A": (row_a, "synthetic_a"), "B": (row_b, "synthetic_b"),
@@ -262,11 +274,19 @@ def worker(table_name, identity, row_a, row_b):
                     target.execute("SELECT 1")
                 except psycopg.Error:
                     holds_lock = False
+                    authorized_target = None
                     print("LOST", flush=True)
                 else:
                     print("ALIVE", flush=True)
+            elif command == "RECONNECT_HOLD":
+                target.close()
+                authorized_target = None
+                target = connect(password)
+                holds_lock = target.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,)).fetchone()[0]
+                print("RECONNECTED_LOCKED" if holds_lock else "BUSY", flush=True)
             elif command == "RECONNECT_STALE":
                 target.close()
+                authorized_target = None
                 target = connect(password)
                 holds_lock = target.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,)).fetchone()[0]
                 if not holds_lock:
@@ -284,6 +304,7 @@ def worker(table_name, identity, row_a, row_b):
                 if not holds_lock or not target.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,)).fetchone()[0]:
                     raise RuntimeError("Expected lock not held")
                 holds_lock = False
+                authorized_target = None
                 print("RELEASED", flush=True)
             elif command == "EXIT":
                 return
@@ -431,6 +452,11 @@ def run_continuity_case(crash_replacement):
             if not crash_replacement:
                 a.resume()
                 a.command("PING", "LOST")
+                a.command("RECONNECT_HOLD", "RECONNECTED_LOCKED")
+                a.command("WRITE", "DENIED")
+                expect(control.execute("SELECT count(*) FROM public.experimental_clients WHERE client_id = %s", (base,)).fetchone(),
+                       (0,), "Le chemin normal d'écriture refuse l'ancienne autorisation après reconnexion")
+                a.command("RELEASE", "RELEASED")
                 a.command("RECONNECT_STALE", "STALE_DENIED tuple_current")
                 expect(internal.execute(sql.SQL("SELECT generation, attempt FROM {}").format(table)).fetchone(),
                        (1, 1), "Le refus est appliqué même si l'ancienne génération reste courante")
