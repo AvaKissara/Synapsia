@@ -1,6 +1,6 @@
 # SPIKE-03 — Fixtures et attentes de référence initiales
 
-Cette première tranche prépare des données synthétiques pour [SPIKE-03](SPIKES.md#spike-03--lecture-csv-transformations-et-ressources). Elle ne contient pas encore le parseur candidat, le moteur Polars ou leurs comparaisons et ne qualifie aucun ADR.
+Cette tranche prépare des données synthétiques et un candidat expérimental pour [SPIKE-03](SPIKES.md#spike-03--lecture-csv-transformations-et-ressources). Elle ne qualifie aucun ADR. La première comparaison, rapportée sur le portable au commit `8da9820`, a réussi les 21 cas initiaux.
 
 ## Générer les fichiers
 
@@ -38,6 +38,19 @@ Le comparateur vérifie l'empreinte de chaque fichier, puis appelle le candidat 
 
 Le candidat conserve les enregistrements en mémoire et utilise temporairement `csv.field_size_limit`, qui est global au processus. Il ne qualifie donc ni un traitement concurrent ni la mémoire à l'échelle du MVP. Le `stat` initial n'empêche pas une modification ultérieure du fichier ; la vérification d'immuabilité et l'identité complète de révision restent à intégrer. Le mode strict du module standard n'a pas encore été démontré pour toutes les formes CSV mal formées ; seules les structures couvertes par les fixtures peuvent être considérées comme testées. La comparaison concerne seulement ces cas, sans base cible ni Polars. Les erreurs d'E/S et les divergences entraînent un échec plutôt qu'un succès supposé.
 
+## Clés composites et nombres
+
+Ce jeu distinct explore des entiers signés de 64 bits, des décimaux de précision 5 et d'échelle 2 et une clé composite après transformation. Les attendus sont déclarés dans le générateur ; ils ne sont pas calculés à partir du candidat.
+
+```bash
+python3 scripts/experimental/spike03_numeric_fixtures.py
+python3 scripts/experimental/spike03_numeric_compare.py
+```
+
+Les fichiers sont placés dans `.local/spike03/numeric/` ; le générateur refuse d'écraser un fichier différent. Il accepte `--output CHEMIN` et le comparateur accepte `--fixtures CHEMIN`. Les règles expérimentales exigent un format numérique explicite et refusent les décimales qui nécessiteraient un arrondi ; des zéros supplémentaires restent acceptés. Le fichier composite contient 102 lignes, dont deux doublons de part et d'autre d'une frontière illustrative à 100 lignes. Une date invalide ne retire pas sa clé du contrôle des doublons et chaque ligne rejetée n'est comptée qu'une fois.
+
+Ces exemples ne démontrent ni les règles complètes de conversion du produit, ni les conversions ou collations d'une base cible. Les deux clés Unicode de séquences distinctes restent distinctes dans ce candidat Python, sans préjuger de la collation PostgreSQL. Polars et les performances ne sont pas évalués.
+
 ## Travail restant
 
-Ajouter les cas de clés composites, entiers et décimaux aux limites, paramètres et valeurs transformées aux bornes ENF-017, ainsi que les erreurs de configuration et expansions. Puis comparer les stratégies Python/Polars envisagées, tester les artefacts et mesurer temps, mémoire et stockage sur charges nominales et défavorables. Les cas présents ne constituent ni une campagne de performance ni une qualification ER-01.
+Compléter les cas de clés composites et de conversions, tester paramètres et valeurs transformées aux bornes ENF-017, ainsi que les erreurs de configuration et expansions. Puis comparer les stratégies Python/Polars envisagées, tester les artefacts et mesurer temps, mémoire et stockage sur charges nominales et défavorables. Les cas présents ne constituent ni une campagne de performance ni une qualification ER-01.

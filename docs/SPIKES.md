@@ -1,7 +1,7 @@
 # Synapsia — Protocoles des spikes techniques
 
 **Version :** 0.1  
-**Statut :** protocoles proposés ; SPIKE-01 et SPIKE-02 en cours, SPIKE-03 non exécuté.
+**Statut :** protocoles proposés ; SPIKE-01, SPIKE-02 et SPIKE-03 en cours.
 
 **Date :** 2026-12-02
 
