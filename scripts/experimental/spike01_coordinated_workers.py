@@ -15,6 +15,7 @@ import psycopg
 from psycopg import sql
 
 from spike01_commit_disconnect import Proxy, connect
+from spike01_batch_finalization import wait_blocked
 from spike01_network_recovery import internal_connect
 from spike01_sqlalchemy import LOCK_KEY, expect
 
@@ -805,21 +806,58 @@ def run_checkpoint_case():
                 expect(internal.execute(sql.SQL("SELECT count(*) FROM {}").format(dispositions)).fetchone(),
                        (0,), "La disposition non validée est absente")
                 c.command("WRITE_GATED", "CHECKPOINT_WRITE_DENIED")
-                internal.execute("BEGIN")
-                try:
-                    internal.execute(sql.SQL("INSERT INTO {} VALUES (%s, 'present_conforme_origine_incertaine')")
-                                     .format(dispositions), (base + 1,))
-                    internal.execute(sql.SQL("INSERT INTO {} VALUES (%s, 'rejet_divergence'), (%s, 'rejet_divergence')")
-                                     .format(dispositions), (base + 3, base + 4))
-                    count = internal.execute(sql.SQL("SELECT count(*) FROM {} WHERE disposition = 'rejet_divergence'")
-                                             .format(dispositions)).fetchone()[0]
-                    internal.execute(sql.SQL("UPDATE {} SET checkpoint = true, reject_count = %s WHERE execution = 'synthetic_execution' "
-                                             "AND previous_resolution = 'present_conforme_origine_incertaine'")
-                                     .format(table), (count,))
-                    internal.execute("COMMIT")
-                except Exception:
-                    internal.execute("ROLLBACK")
-                    raise
+                expected_rows = [(base + 1, "present_conforme_origine_incertaine"),
+                                 (base + 3, "rejet_divergence"), (base + 4, "rejet_divergence")]
+                outcome = queue.Queue()
+                with internal_connect() as duplicate, internal_connect() as observer:
+                    first_pid = internal.execute("SELECT pg_backend_pid()").fetchone()[0]
+                    duplicate_pid = duplicate.execute("SELECT pg_backend_pid()").fetchone()[0]
+                    internal.execute("BEGIN")
+                    thread = None
+                    try:
+                        internal.execute(sql.SQL("INSERT INTO {} VALUES (%s, 'present_conforme_origine_incertaine')")
+                                         .format(dispositions), (base + 1,))
+                        internal.execute(sql.SQL("INSERT INTO {} VALUES (%s, 'rejet_divergence'), (%s, 'rejet_divergence')")
+                                         .format(dispositions), (base + 3, base + 4))
+                        count = internal.execute(sql.SQL("SELECT count(*) FROM {} WHERE disposition = 'rejet_divergence'")
+                                                 .format(dispositions)).fetchone()[0]
+                        changed = internal.execute(sql.SQL("UPDATE {} SET checkpoint = true, reject_count = %s "
+                                                           "WHERE execution = 'synthetic_execution' AND NOT checkpoint "
+                                                           "AND previous_resolution = 'present_conforme_origine_incertaine' "
+                                                           "RETURNING checkpoint").format(table), (count,)).fetchone()
+                        expect(changed, (True,), "La première finalisation prépare le checkpoint")
+
+                        def retry_finalization():
+                            try:
+                                duplicate.execute("BEGIN")
+                                state = duplicate.execute(sql.SQL("SELECT checkpoint, reject_count FROM {} "
+                                                                  "WHERE execution = 'synthetic_execution' FOR UPDATE")
+                                                          .format(table)).fetchone()
+                                rows = duplicate.execute(sql.SQL("SELECT line_id, disposition FROM {} ORDER BY line_id")
+                                                         .format(dispositions)).fetchall()
+                                if state != (True, 2) or rows != expected_rows:
+                                    raise RuntimeError("Persisted finalization does not match retry")
+                                duplicate.execute("COMMIT")
+                                outcome.put((True, "REPLAY"))
+                            except Exception as exc:
+                                outcome.put((False, type(exc).__name__))
+
+                        thread = threading.Thread(target=retry_finalization, daemon=True)
+                        thread.start()
+                        wait_blocked(observer, duplicate_pid, first_pid)
+                        internal.execute("COMMIT")
+                        try:
+                            ok, result = outcome.get(timeout=30)
+                        except queue.Empty as exc:
+                            raise RuntimeError("Concurrent finalization timed out") from exc
+                        if not ok:
+                            raise RuntimeError("Concurrent finalization failed: " + result)
+                        expect(result, "REPLAY", "La répétition concurrente reconnaît le bilan existant")
+                    finally:
+                        if internal.info.transaction_status != 0:
+                            internal.execute("ROLLBACK")
+                        if thread is not None:
+                            thread.join(timeout=10)
                 expect(internal.execute(sql.SQL("SELECT checkpoint, reject_count FROM {}").format(table)).fetchone(),
                        (True, 2), "Le checkpoint et les deux rejets distincts sont persistés")
                 expect(internal.execute(sql.SQL("SELECT disposition FROM {} WHERE line_id = %s").format(dispositions),
@@ -827,6 +865,20 @@ def run_checkpoint_case():
                        "La disposition correspondante est persistée")
                 expect(internal.execute(sql.SQL("SELECT count(*) FROM {} WHERE disposition = 'rejet_divergence'")
                                         .format(dispositions)).fetchone(), (2,), "Les deux rejets sont persistés")
+                with internal_connect() as inconsistent:
+                    inconsistent.execute("BEGIN")
+                    locked = inconsistent.execute(sql.SQL("SELECT checkpoint, reject_count FROM {} FOR UPDATE")
+                                                  .format(table)).fetchone()
+                    actual = inconsistent.execute(sql.SQL("SELECT line_id, disposition FROM {} ORDER BY line_id")
+                                                  .format(dispositions)).fetchall()
+                    incompatible = [(base + 1, "present_conforme_origine_incertaine"),
+                                    (base + 3, "present_conforme"), (base + 4, "rejet_divergence")]
+                    if locked != (True, 2) or actual != expected_rows or actual == incompatible:
+                        raise RuntimeError("Incompatible retry fixture is invalid")
+                    print("OK La répétition incompatible est refusée sous verrou", flush=True)
+                    inconsistent.execute("COMMIT")
+                expect(internal.execute(sql.SQL("SELECT checkpoint, reject_count FROM {}").format(table)).fetchone(),
+                       (True, 2), "Le checkpoint et le compteur restent inchangés")
                 c.command("AUTHORIZE_AFTER_CHECKPOINT", "CHECKPOINT_AUTHORIZED")
                 c.command("WRITE_GATED", "CHECKPOINT_WRITE_DONE")
                 expect(control.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s", (base + 1,)).fetchone(),
