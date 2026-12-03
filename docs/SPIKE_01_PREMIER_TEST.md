@@ -242,6 +242,8 @@ Le neuvième cas intercepte la confirmation d'un commit cible et enregistre une 
 
 Le dixième cas relie la perte de confirmation cible, le réveil d'un ancien worker et la finalisation d'un checkpoint, d'une disposition de présence conforme et de deux rejets distincts préparés comme fixtures. Le remplaçant ne peut engager ni écrire le lot suivant avant finalisation. Une transaction interne préparée puis interrompue laisse les dispositions, le checkpoint et le compteur absents ; une seconde les enregistre ensemble. Une répétition concurrente attend le verrou, reconnaît le bilan existant et ne le réapplique pas ; une répétition incompatible est refusée sous verrou. Le remplaçant engage et écrit ensuite le lot suivant. Une connexion distincte vérifie la ligne conforme, les deux valeurs divergentes inchangées et l'écriture suivante. Les rejets sont injectés par le scénario, sans moteur de mapping ni seuil de rejets ; la finalisation et les répétitions sont orchestrées par le test, sans API métier.
 
+Le onzième cas répète la demande d'acquisition du verrou dans la session qui le détient. Le worker expérimental doit la reconnaître sans acquérir une deuxième fois le verrou consultatif réentrant ; une seule libération doit alors suffire pour qu'un autre worker puisse le prendre. Après reprise du verrou par la première session, son ancienne autorisation est refusée même si son tuple est encore présent en base, et une lecture indépendante vérifie l'absence d'effet. Ce cas ne qualifie pas les chemins d'un futur worker ni toutes les pertes possibles de connexion.
+
 ## Indisponibilité réelle de la cible expérimentale
 
 Sur le portable Ubuntu, avec les bases et l'image `spike01-recovery` déjà disponibles, depuis la racine du dépôt :

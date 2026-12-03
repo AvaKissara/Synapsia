@@ -51,8 +51,13 @@ def worker(table_name, identity, row_a, row_b):
         for line in sys.stdin:
             command = line.strip()
             if command == "TRY":
-                holds_lock = target.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,)).fetchone()[0]
-                print("LOCKED" if holds_lock else "BUSY", flush=True)
+                if holds_lock:
+                    # Session advisory locks are reentrant; do not silently
+                    # increase their acquisition count on a duplicate request.
+                    print("ALREADY_HELD", flush=True)
+                else:
+                    holds_lock = target.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,)).fetchone()[0]
+                    print("LOCKED" if holds_lock else "BUSY", flush=True)
             elif command == "CLAIM":
                 if not holds_lock:
                     raise RuntimeError("Authority requested without target lock")
@@ -928,6 +933,43 @@ def run_checkpoint_case():
             internal.execute(sql.SQL("DROP TABLE {}").format(table))
 
 
+def run_lock_reacquisition_case():
+    table_name = "spike01_workers_" + uuid.uuid4().hex
+    table = sql.Identifier(table_name)
+    base = secrets.randbelow(2**61) * 2 + 1
+    password = Path("/run/secrets/target_writer_password").read_text(encoding="utf-8").strip()
+    workers = []
+    with internal_connect() as internal, connect(password) as control:
+        internal.execute(sql.SQL("CREATE TABLE {} (execution text PRIMARY KEY, generation integer NOT NULL, "
+                                 "attempt integer NOT NULL, session_token text, batch text, previous_resolution text)").format(table))
+        try:
+            internal.execute(sql.SQL("INSERT INTO {} (execution, generation, attempt) VALUES "
+                                     "('synthetic_execution', 1, 1)").format(table))
+            a = Worker(table_name, "A", base, base + 1)
+            workers.append(a)
+            b = Worker(table_name, "B", base, base + 1)
+            workers.append(b)
+            a.command("TRY", "LOCKED")
+            a.command("CLAIM", "AUTHORIZED")
+            a.command("TRY", "ALREADY_HELD")
+            b.command("TRY", "BUSY")
+            a.command("RELEASE", "RELEASED")
+            b.command("TRY", "LOCKED")
+            b.command("RELEASE", "RELEASED")
+            a.command("TRY", "LOCKED")
+            expect(internal.execute(sql.SQL("SELECT generation, attempt, batch FROM {}").format(table)).fetchone(),
+                   (1, 1, "batch_a"), "L'ancien tuple d'autorité est encore présent en base")
+            a.command("WRITE", "DENIED")
+            expect(control.execute("SELECT count(*) FROM public.experimental_clients WHERE client_id = %s", (base,)).fetchone(),
+                   (0,), "L'ancienne autorisation ne produit aucun effet après reprise du verrou")
+            a.command("RELEASE", "RELEASED")
+            print(f"Identifiant synthétique vérifié absent : {base}", flush=True)
+        finally:
+            for item in workers:
+                item.close()
+            internal.execute(sql.SQL("DROP TABLE {}").format(table))
+
+
 def main():
     print("CAS 1 — Réveil de A avec sa session et son lot autorisé", flush=True)
     run_case(False)
@@ -949,6 +991,8 @@ def main():
     run_stop_uncertain_case()
     print("CAS 10 — Finalisation atomique avant lot suivant", flush=True)
     run_checkpoint_case()
+    print("CAS 11 — Acquisition répétée et reprise du verrou", flush=True)
+    run_lock_reacquisition_case()
     print("Prototype intégré expérimental ; SPIKE-01 reste non qualifié.", flush=True)
 
 
