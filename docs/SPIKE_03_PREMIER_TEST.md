@@ -114,6 +114,16 @@ Les temps séparent lecture CSV, vérification, création du DataFrame avec `tri
 
 Ces fichiers n'étant pas la fixture D10-R figée, cette expérience ne mesure ni les conversions complètes, ni une migration avec cible, ni les performances de bout en bout. L'échauffement n'est pas une mesure de démarrage froid ; la mémoire agrégée et le stockage maximal restent à mesurer. Les contrôles d'empreinte encadrent la lecture mais ne garantissent pas l'immuabilité contre toute modification concurrente.
 
+## Charge large et proche de la limite de fichier
+
+```bash
+.local/spike03/venv/bin/python scripts/experimental/spike03_pressure.py
+```
+
+Ce scénario distinct crée un fichier déterministe de 100 000 lignes et 50 colonnes, avec 49 valeurs multioctets par ligne. Le fichier pèse 49 800 445 octets, sous la limite de 50 MiB ; chaque valeur est bien sous la limite de 16 384 octets. Un processus enfant lit le CSV, vérifie chaque valeur et référence logique, puis contrôle l'unicité des clés avec Polars. Il mesure lecture, vérification, contrôle des clés et pic RSS du processus sur Linux. Le parent enregistre un JSON local, y compris si l'enfant échoue ; l'échec reste non concluant. Le fichier temporaire est supprimé après le parcours.
+
+Ce test exerce surtout le coût d'un grand nombre de champs conservés en mémoire. Il n'exécute qu'un parcours, sans échauffement ni répétitions, et ne mesure pas toutes les conversions ni les 50 colonnes dans Polars. Il ne prouve pas l'acceptation de toutes les combinaisons admises, ne mesure pas la mémoire agrégée ni le disque maximal et ne constitue pas D10-R. `--rows 100` permet uniquement de vérifier l'outillage rapidement.
+
 ## Travail restant
 
 Compléter les cas de clés composites, de conversions et de transformations, puis appliquer les limites aux chemins réels de simulation et d'exécution. Comparer les stratégies Python/Polars envisagées, tester les artefacts et mesurer temps, mémoire et stockage sur charges nominales et défavorables. Les cas présents ne constituent ni une campagne de performance ni une qualification ER-01.
