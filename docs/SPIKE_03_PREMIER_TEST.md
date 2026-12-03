@@ -61,6 +61,21 @@ Ce prototype indépendant teste 10/11 opérations, des paramètres ASCII et mult
 
 Les opérations `append` et `replace` sont des outils de test, pas un catalogue validé. La recherche vide est ici signalée comme non prise en charge : ce choix expérimental ne décide pas de son comportement produit. Les entrées de ces scénarios sont petites et construites en mémoire ; ni la mémoire agrégée, ni les autres opérations, ni les chemins réels de simulation et d'exécution ne sont qualifiés.
 
+## Comparaison exploratoire avec Polars
+
+Dans un environnement virtuel local au projet :
+
+```bash
+python3 -m venv .local/spike03/venv
+.local/spike03/venv/bin/python -m pip install polars==1.32.3
+python3 scripts/experimental/spike03_fixtures.py
+.local/spike03/venv/bin/python scripts/experimental/spike03_polars_compare.py
+```
+
+Ce test lit les 21 fixtures directement avec Polars, après vérification de leur empreinte et de la référence Python. Il compare le statut, les valeurs et références présentes dans le manifeste, ainsi qu'un groupement Polars des doublons globaux. Le type d'une exception est affiché, mais son motif n'est pas assimilé à celui de la référence. Les dates, le bilan des rejets, les clés composites et décimaux ne sont pas encore comparés avec Polars.
+
+Les divergences sont des observations de la lecture brute, attendues ou non : le script les affiche et termine avec le code 0 si l'expérience a pu être menée à terme. Un échec de vérification ou de lecture du manifeste produit un code non nul ; Polars absent produit le code 2. Une lecture brute divergente ne satisfait pas les règles métier sans adaptation et vérification supplémentaires. Les dépendances et la version Polars choisie ici sont expérimentales. Les mesures de ressources et l'identité de la version de fichier en cours de lecture restent à traiter.
+
 ## Travail restant
 
 Compléter les cas de clés composites, de conversions et de transformations, puis appliquer les limites aux chemins réels de simulation et d'exécution. Comparer les stratégies Python/Polars envisagées, tester les artefacts et mesurer temps, mémoire et stockage sur charges nominales et défavorables. Les cas présents ne constituent ni une campagne de performance ni une qualification ER-01.
