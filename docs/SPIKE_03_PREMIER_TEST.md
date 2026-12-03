@@ -130,6 +130,16 @@ Quatre processus synthétiques sont interrompus volontairement avant et après p
 
 Les fichiers et leur publication sont limités à un même dossier temporaire, avec `os.replace`. Les interruptions sont des sorties immédiates de processus à des points déterministes, pas une coupure d'alimentation : aucun `fsync`, garantie de durabilité système, concurrence de plusieurs producteurs ou protection contre la modification du stockage n'est démontré. Les résultats restent synthétiques, en mémoire pour chaque passe, et ne déclenchent aucune écriture métier. La reprise et les autorisations du produit restent à concevoir et qualifier.
 
+## Publications concurrentes
+
+```bash
+python3 scripts/experimental/spike03_concurrent_publish.py
+```
+
+Deux processus préparent chacun un fichier distinct et attendent une barrière avant publication. Le scénario examine une course avec contenu identique, une course entre deux révisions et l'interruption d'un producteur avant publication. L'expérience utilise un lien physique `os.link` pour créer le nom final sans remplacer un nom existant, puis compare les octets si ce nom existe déjà. Un seul producteur publie ; le second constate une égalité ou un conflit. Un test vérifie qu'un contenu publié inconnu n'est pas écrasé.
+
+Cette stratégie ne modifie pas le précédent prototype de reprise. Elle suppose un système de fichiers permettant les liens physiques dans un même dossier ; sinon le résultat est non concluant. La création du nom ne rend pas les octets immuables : le fichier temporaire du gagnant et le nom final désignent le même contenu. Les permissions, la protection contre des producteurs défaillants ou malveillants, la suppression sûre des fichiers abandonnés, la durabilité après coupure et la coordination avec la source restent à qualifier. Les deux gagnants possibles ne sont pas chacun forcés par le scénario.
+
 ## Mesures exploratoires du traitement en mémoire
 
 Après installation de Polars dans l'environnement virtuel décrit plus haut :
