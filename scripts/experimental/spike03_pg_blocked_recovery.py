@@ -30,7 +30,13 @@ def worker(root, table, role):
         print(f"READY {pid}", flush=True)
         if sys.stdin.readline().strip() != "GO":
             raise RuntimeError("barrière de démarrage interrompue")
-        result = register(connection, table, "rev-1", DIGEST)
+        result = register(connection, table, "rev-2" if role == "second_incompatible" else "rev-1", DIGEST)
+        if role == "second_incompatible":
+            if result != "CONFLICT":
+                raise RuntimeError("révision incompatible non refusée")
+            connection.execute("ROLLBACK")
+            print("CONFLICT", flush=True)
+            return
         if role == "first":
             if result != "CREATED":
                 raise RuntimeError("le premier reçu n'a pas été créé")
@@ -81,8 +87,9 @@ def pid_from(line):
     return int(line.split()[1])
 
 
-def scenario(control, table, name, root, interrupt):
-    print("CAS — " + ("interruption avant commit" if interrupt else "commit de la première reprise"), flush=True)
+def scenario(control, table, name, root, interrupt, incompatible=False):
+    label = "révision concurrente incompatible" if incompatible else ("interruption avant commit" if interrupt else "commit de la première reprise")
+    print("CAS — " + label, flush=True)
     root.mkdir()
     control.execute(sql.SQL("TRUNCATE {}").format(table))
     producer = child(root, name, "after_publish")
@@ -92,7 +99,7 @@ def scenario(control, table, name, root, interrupt):
     workers = []
     try:
         workers.append(Worker(root, name, "first"))
-        workers.append(Worker(root, name, "second"))
+        workers.append(Worker(root, name, "second_incompatible" if incompatible else "second"))
         first_pid = pid_from(workers[0].receive())
         second_pid = pid_from(workers[1].receive())
         print("OK Les deux transactions de reprise sont prêtes", flush=True)
@@ -109,8 +116,9 @@ def scenario(control, table, name, root, interrupt):
             workers[0].send("COMMIT")
             expect(workers[0].receive(), "CREATED", "La première reprise valide le reçu")
             expect(workers[0].proc.wait(timeout=20), 0, "La première reprise termine sans erreur")
-        expect(workers[1].receive(), "CREATED" if interrupt else "IDENTICAL",
-               "La seconde reprise crée ou retrouve le reçu selon la transaction précédente")
+        expect(workers[1].receive(), "CONFLICT" if incompatible else ("CREATED" if interrupt else "IDENTICAL"),
+               "La seconde reprise refuse la révision incompatible" if incompatible
+               else "La seconde reprise crée ou retrouve le reçu selon la transaction précédente")
         expect(workers[1].proc.wait(timeout=20), 0, "La seconde reprise termine sans erreur")
         expect(count(control, table), 1, "Un seul reçu est persisté")
         expect(verify(control, table, root / "artifact.json")["duplicate_references"], [1, 3],
@@ -124,7 +132,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--table", help=argparse.SUPPRESS)
-    parser.add_argument("--role", choices=["first", "second"], help=argparse.SUPPRESS)
+    parser.add_argument("--role", choices=["first", "second", "second_incompatible"], help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.role:
         if not args.table or not re.fullmatch(r"spike03_pub_[0-9a-f]{32}", args.table):
@@ -138,6 +146,7 @@ def main():
         try:
             scenario(control, table, name, Path(temporary) / "commit", False)
             scenario(control, table, name, Path(temporary) / "interrupt", True)
+            scenario(control, table, name, Path(temporary) / "incompatible", False, incompatible=True)
         finally:
             control.execute(sql.SQL("DROP TABLE {}").format(table))
     print("Reprises bloquées expérimentales ; SPIKE-03 reste non qualifié.", flush=True)
