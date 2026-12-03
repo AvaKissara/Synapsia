@@ -71,3 +71,15 @@ docker compose --profile tools run --rm --no-deps spike02-messaging /workspace/s
 Un worker distinct reçoit un message, persiste son identifiant et sa prise en charge dans une transaction interne, puis l'acquitte. Un appel synchrone sur le même canal attend ensuite la réponse du broker, après la commande d'acquittement ; le coordinateur interrompt le worker à cette barrière et confirme la fin de son processus. Il vérifie que le travail subsiste en base et qu'aucune nouvelle livraison n'est nécessaire. Deux transactions de récupération concurrentes tentent alors de reprendre le travail ; une barrière observe leur attente sur le verrou de ligne. Une seule obtient la nouvelle génération, puis une finalisation simulée empêche une nouvelle reprise lors d'une inspection périodique.
 
 Le coordinateur connaît explicitement la fin du processus synthétique : l'expérience ne transfère pas l'autorité sur simple absence de heartbeat. Elle ne teste ni ancien worker encore vivant, ni verrou cible, ni reprise de migration réelle, ni redémarrage du broker. L'inspection de démarrage et l'inspection périodique sont des appels du script, sans service durable ou planificateur. Les ressources et tables dédiées sont supprimées en fin normale ; une interruption peut laisser des ressources préfixées `synapsia.spike02` ou `spike02_`. Toute erreur est non concluante.
+
+## Indisponibilité réelle de RabbitMQ et compteurs
+
+Depuis Ubuntu à la racine du dépôt, après construction de `spike02-messaging` :
+
+```bash
+python3 scripts/experimental/spike02_broker_outage.py
+```
+
+Le script arrête temporairement **uniquement le service Compose expérimental `rabbitmq` de ce projet**. Ne pas l'exécuter pendant une autre expérience ou un travail utilisant ce broker. Son volume est conservé. Deux tentatives de publication échouent dès la connexion, avant tout envoi AMQP ; l'événement reste en attente et le compteur de tentatives métier reste à zéro. Le script redémarre le broker, attend sa disponibilité puis publie l'événement et vérifie son identifiant et son contenu dans une file dédiée. Il contrôle séparément les compteurs de publication et métier.
+
+Le script tente de redémarrer le service en cas d'erreur ; une interruption brutale peut empêcher le nettoyage. Dans ce cas, exécuter `docker compose start rabbitmq`, puis vérifier `docker compose ps`. Les tables et ressources RabbitMQ créées sont supprimées en fin normale ; une interruption peut les laisser présentes. Ce scénario simule des tentatives de publication avec une table simplifiée : il ne teste pas le relais ou le planificateur du produit, ni les messages déjà en file au moment de la panne, ni l'augmentation des tentatives métier après prise en charge. Toute erreur est non concluante.
