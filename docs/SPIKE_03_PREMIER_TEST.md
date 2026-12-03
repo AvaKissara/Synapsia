@@ -140,6 +140,16 @@ Deux processus préparent chacun un fichier distinct et attendent une barrière 
 
 Cette stratégie ne modifie pas le précédent prototype de reprise. Elle suppose un système de fichiers permettant les liens physiques dans un même dossier ; sinon le résultat est non concluant. La création du nom ne rend pas les octets immuables : le fichier temporaire du gagnant et le nom final désignent le même contenu. Les permissions, la protection contre des producteurs défaillants ou malveillants, la suppression sûre des fichiers abandonnés, la durabilité après coupure et la coordination avec la source restent à qualifier. Les deux gagnants possibles ne sont pas chacun forcés par le scénario.
 
+## Intégrité après publication et nettoyage ciblé
+
+```bash
+python3 scripts/experimental/spike03_published_integrity.py
+```
+
+Le premier cas démontre que modifier le fichier temporaire du gagnant modifie aussi le nom publié, puis vérifie que l'empreinte attendue détecte cette modification, même si l'empreinte interne au contenu est recalculée. La lecture exploite une copie en mémoire après vérification. Dans le second cas, le test conserve le fichier d'un processus encore actif, confirme la fin d'un autre processus qu'il a lui-même lancé, puis supprime seulement le fichier temporaire identifié. Après publication et fin du gagnant, il supprime son nom temporaire et vérifie que le nom publié reste lisible.
+
+L'empreinte attendue est fournie par le test : sa protection et son stockage fiable restent à concevoir. La détection ne protège pas les octets publiés et ne résout pas la modification ou la suppression par un autre acteur, ni l'autorisation de réutilisation. Le nettoyage ne découvre pas d'orphelins après redémarrage : il utilise uniquement les processus enfants et chemins connus du test ; aucune règle générale de collecte n'est établie. La protection des accès, la gestion d'erreurs d'E/S et la durabilité après panne système restent à qualifier.
+
 ## Mesures exploratoires du traitement en mémoire
 
 Après installation de Polars dans l'environnement virtuel décrit plus haut :
