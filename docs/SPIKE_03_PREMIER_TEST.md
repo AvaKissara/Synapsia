@@ -188,6 +188,16 @@ Un processus publie un artefact synthétique au moyen d'un lien physique et s'in
 
 La table est synthétique et supprimée en fin normale ; une interruption brutale peut la laisser en place. Le fichier est temporaire dans le conteneur, partagé uniquement entre ses processus de test. L'artefact et la base ne sont pas atomiques ensemble ; la vérification par comparaison à un résultat connu est propre à cette fixture et ne définit pas la reconstruction du produit. Le lien physique ne garantit pas l'immuabilité, et ni panne d'alimentation, autorisation, nettoyage ni reprise de conteneur ne sont qualifiés.
 
+## Reprises concurrentes du reçu PostgreSQL
+
+```bash
+docker compose --profile tools run --rm --no-deps spike02-admission /workspace/spike03_pg_concurrent_recovery.py
+```
+
+Deux processus de reprise attendent une barrière puis sont libérés après interruption du producteur. Dans le premier cas, la réponse COMMIT a été interceptée : les deux doivent retrouver le reçu existant. Dans le second, le fichier est publié sans reçu : l'un doit créer le reçu et l'autre retrouver le même. Une lecture indépendante vérifie le reçu unique et l'artefact. La barrière démontre que les deux processus sont prêts avant leur lancement, sans garantir que leurs transactions se chevauchent ni démontrer un verrouillage observé dans cette expérience.
+
+La reprise utilise le résultat synthétique connu et un fichier déjà publié ; elle ne teste pas la concurrence pour publier le fichier absent, le nettoyage ou l'autorité des producteurs. PostgreSQL et le système de fichiers ne sont pas atomiques ensemble. La table temporaire est supprimée en fin normale ; une interruption brutale peut la laisser en place. Ce scénario ne qualifie pas SPIKE-03.
+
 ## Mesures exploratoires du traitement en mémoire
 
 Après installation de Polars dans l'environnement virtuel décrit plus haut :
