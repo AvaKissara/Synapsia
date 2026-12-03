@@ -159,6 +159,23 @@ services:
     networks:
       - experimental
 
+  spike02-coordination:
+    build:
+      context: .
+      dockerfile: infrastructure/experimental/spike02-messaging.Dockerfile
+    profiles: ["tools"]
+    working_dir: /workspace
+    volumes:
+      - ./scripts/experimental:/workspace:ro
+    secrets:
+      - internal_db_password
+      - target_writer_password
+      - rabbitmq_password
+    entrypoint: ["python"]
+    command: ["/workspace/spike02_live_worker.py"]
+    networks:
+      - experimental
+
 networks:
   experimental:
     internal: true

@@ -151,3 +151,14 @@ docker compose --profile tools run --rm --no-deps spike02-messaging /workspace/s
 Ce parcours réutilise les prototypes précédents pour une même exécution et un même identifiant d'événement : admission avec approbation, créneau et outbox ; interception d'une confirmation RabbitMQ et interruption du relais ; republication avec le même identifiant ; prise en charge durable par un worker, acquittement puis interruption de ce worker ; déduplication de la seconde livraison ; enfin récupération du travail dans PostgreSQL sans nouvelle livraison. Le test vérifie qu'une seule entrée d'inbox et une seule prise en charge subsistent.
 
 Le coordinateur connaît explicitement la fin du worker et appelle lui-même la récupération ; il ne s'agit pas encore d'un service de reprise autonome. Aucune écriture cible ni protection contre un ancien worker encore vivant n'est exercée. L'admission et le relais sont des prototypes Python, sans API NestJS ni validation de topologie de production. Les tables et la topologie dédiées sont supprimées en fin normale ; une interruption peut laisser des ressources expérimentales. Toute erreur est non concluante.
+
+## Récupération et verrou cible : worker vivant ou terminé
+
+```bash
+docker compose build spike02-coordination
+docker compose --profile tools run --rm --no-deps spike02-coordination
+```
+
+Un worker distinct prend un message en charge, détient une connexion cible verrouillée, persiste son travail puis acquitte le message. Il est suspendu par le système et une absence de heartbeat est simulée dans l'état interne. Deux tentatives de reprise constatent que le verrou est détenu et que la génération ne change pas. Dans le premier cas, le worker est réveillé et termine son écriture autorisée. Dans le second, son processus est terminé de façon contrôlée ; la reprise acquiert alors le verrou, vérifie l'absence de l'effet précédent, obtient une nouvelle génération et écrit une seule ligne vérifiée indépendamment.
+
+Ce scénario réunit des mécanismes expérimentaux de SPIKE-01 et SPIKE-02, mais ne les qualifie pas dans leur ensemble. La mort du worker est confirmée explicitement dans le second cas ; elle n'est pas déduite d'un heartbeat. Le coordinateur effectue la reprise, et les transitions, autorisations, commits cible et checkpoint ne constituent pas encore le protocole métier complet. Les ressources et tables dédiées sont supprimées en fin normale ; les lignes cibles synthétiques demeurent. Une interruption peut laisser des ressources expérimentales. Toute erreur est non concluante.
