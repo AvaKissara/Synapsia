@@ -187,6 +187,16 @@ Sous verrou cible, le test crée et vérifie une ligne synthétique conforme. Le
 
 La fermeture volontaire d'une connexion avec transaction ouverte représente une interruption avant commit, pas une panne de la base ni une confirmation de commit interne perdue. L'unicité est limitée à une clé synthétique ; le scénario ne teste pas le bilan complet, les rejets ou les demandes concurrentes de finalisation. L'intention et la disposition de conformité sont préparées par le test : ce dernier ne réexécute pas la coupure réseau. Toute erreur est non concluante.
 
+## Finalisation d'un lot de plusieurs lignes
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-recovery /workspace/spike01_batch_finalization.py
+```
+
+Ce scénario interne synthétique utilise trois dispositions, dont deux rejets distincts. Il prépare checkpoint, dispositions et compteur dans une transaction, puis ferme la connexion avant commit et vérifie leur annulation. Deux connexions tentent ensuite la même finalisation ; la seconde est observée en attente du verrou du lot. Après validation, une connexion indépendante contrôle le bilan. Une répétition avec une disposition incompatible est refusée sous ce même verrou, puis le bilan est revérifié.
+
+Les dispositions et identités de lignes sont des fixtures, non les résultats du moteur de migration ; le test ne couvre ni lots multiples, ni seuil de rejet, ni mise à jour concurrente extérieure au protocole, ni confirmation de commit interne perdue. La base cible n'est pas consultée. Les tables internes sont supprimées en fin de test ; une interruption peut les laisser présentes. Toute erreur est non concluante.
+
 ## Deux contrôles de finalisation concurrente
 
 ```bash
