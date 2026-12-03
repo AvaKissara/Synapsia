@@ -32,7 +32,7 @@ La sortie des essais a été examinée dans la conversation ; les fichiers de so
 | Pas d'écriture tardive de A après reprise | Observé dans les parcours du prototype, avec contrôle indépendant de la cible. | Le refus après reconnexion est une branche explicite ; démontrer qu'aucun chemin du protocole intégré ne réutilise une autorisation ou une connexion invalidée. |
 | Aucun doublon ni écriture hors lot autorisé | Observations partielles sur les lignes et parcours synthétiques. | Lier les identités de lot, tentative et session à la finalisation et tester les échecs et répétitions couverts par le protocole. |
 | Intention d'arrêt conservée | Observée dans le worker de décision expérimental. | La combiner avec le parcours de reprise coordonné et tester une interruption pendant l'arrêt. |
-| Effets incertains résolus ou signalés avant progression | Présence conforme et absence observées après coupures ; cas conforme intégré aux workers. | Tester une cible indisponible ou une divergence dans le parcours intégré ; conserver le créneau tant que la résolution ne peut être établie. |
+| Effets incertains résolus ou signalés avant progression | Présence conforme et absence observées après coupures ; cas conforme intégré aux workers. | Tester une cible indisponible ou une divergence dans le parcours intégré ; conserver le créneau tant que la résolution ne peut être établie. Une divergence constatée est rejetée sans modification, selon ADR 0004. |
 | Fin de session non établie : travail bloqué | Verrou détenu et intervention administrative distincte observés. | Démontrer explicitement l'état interne bloqué et la conservation du créneau lorsque la fin ne peut être établie ; inclure une reprise répétée. |
 | Connexion verrouillée non rendue au pool / ancienne autorisation non réutilisée | `NullPool` et invalidation observés dans des cas ciblés. | Vérifier les invariants de cycle de vie dans le protocole intégré, y compris les tentatives de réutilisation et les échecs. |
 
@@ -40,7 +40,7 @@ La révocation avant engagement et l'arrêt après engagement ont été testés 
 
 ## Prochaine tranche proposée
 
-1. Construire, dans le protocole intégré, deux cas de **résolution bloquée** : cible indisponible et donnée divergente. Vérifier qu'aucun lot suivant ne démarre et que le créneau reste réservé tant que la résolution n'est pas établie.
+1. Construire, dans le protocole intégré, deux cas de résolution : cible indisponible et donnée divergente. Vérifier qu'aucun lot suivant ne démarre et que le créneau reste réservé tant que la résolution n'est pas établie ; une divergence constatée doit être rejetée sans modification avant toute progression autorisée.
 2. Relier l'arrêt durable au parcours de reprise après incident, puis vérifier qu'il empêche un nouveau lot tout en permettant la résolution du lot déjà engagé.
 3. Vérifier la finalisation atomique du checkpoint, des dispositions et du cumul de rejets distincts, y compris répétition incompatible et concurrence, avec des preuves indépendantes.
 4. Préparer une campagne finale traçable : commandes et code figés, versions et digests, sorties conservées, chronologies et bilan critère par critère. Modifier la qualification d'un ADR uniquement pour un périmètre et des preuves précisément identifiés.

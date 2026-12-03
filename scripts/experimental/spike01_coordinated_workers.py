@@ -104,6 +104,37 @@ def worker(table_name, identity, row_a, row_b):
                     if uncertain is not None:
                         uncertain.close()
                     proxy.close()
+            elif command == "RESOLVE_DIVERGENT":
+                if not holds_lock or identity != "B":
+                    raise RuntimeError("Divergence resolution without target lock")
+                previous = target.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s",
+                                          (row_a,)).fetchone()
+                if previous != ("synthetic_divergent",):
+                    raise RuntimeError("Divergent fixture not found")
+                query = sql.SQL("UPDATE {} SET previous_resolution = 'blocked_divergent' "
+                                "WHERE execution = %s AND generation = 1 AND attempt = 1 "
+                                "AND batch = 'batch_a' RETURNING previous_resolution").format(table)
+                if internal.execute(query, (execution,)).fetchone() != ("blocked_divergent",):
+                    raise RuntimeError("Blocked state could not be recorded")
+                print("BLOCKED_DIVERGENT", flush=True)
+            elif command == "TRY_NEW_BATCH":
+                if not holds_lock or identity != "B":
+                    raise RuntimeError("New batch requested without target lock")
+                query = sql.SQL("UPDATE {} SET generation = 2, attempt = 2, session_token = %s, "
+                                "batch = 'batch_b' WHERE execution = %s AND generation = 1 AND attempt = 1 "
+                                "AND previous_resolution IN ('absent', 'present_conforme_origine_incertaine', 'rejet_divergence') "
+                                "RETURNING generation").format(table)
+                result = internal.execute(query, (token, execution)).fetchone()
+                print("NEW_BATCH_ENGAGED" if result else "NEW_BATCH_DENIED", flush=True)
+            elif command == "REJECT_DIVERGENCE":
+                if not holds_lock or identity != "B":
+                    raise RuntimeError("Divergence rejection without target lock")
+                query = sql.SQL("UPDATE {} SET previous_resolution = 'rejet_divergence' "
+                                "WHERE execution = %s AND generation = 1 AND attempt = 1 "
+                                "AND previous_resolution = 'blocked_divergent' RETURNING previous_resolution").format(table)
+                if internal.execute(query, (execution,)).fetchone() != ("rejet_divergence",):
+                    raise RuntimeError("Divergence disposition could not be recorded")
+                print("DIVERGENCE_REJECTED", flush=True)
             elif command == "TAKEOVER_NEXT":
                 if not holds_lock or identity != "C":
                     raise RuntimeError("Invalid next takeover")
@@ -466,6 +497,65 @@ def run_uncertain_target_case():
             internal.execute(sql.SQL("DROP TABLE {}").format(table))
 
 
+def run_divergent_case():
+    table_name = "spike01_workers_" + uuid.uuid4().hex
+    table = sql.Identifier(table_name)
+    base = secrets.randbelow(2**61) * 2 + 1
+    password = Path("/run/secrets/target_writer_password").read_text(encoding="utf-8").strip()
+    workers = []
+    with internal_connect() as internal, admin_connect() as admin, connect(password) as control:
+        internal.execute(sql.SQL("CREATE TABLE {} (execution text PRIMARY KEY, generation integer NOT NULL, "
+                                 "attempt integer NOT NULL, session_token text, batch text, previous_resolution text)").format(table))
+        try:
+            internal.execute(sql.SQL("INSERT INTO {} (execution, generation, attempt) VALUES "
+                                     "('synthetic_execution', 1, 1)").format(table))
+            # Fixture simulates a conflicting target row; it does not claim that
+            # an external writer is allowed during a real migration.
+            control.execute("INSERT INTO public.experimental_clients (client_id, name) VALUES (%s, %s)",
+                            (base, "synthetic_divergent"))
+            a = Worker(table_name, "A", base, base + 1)
+            workers.append(a)
+            b = Worker(table_name, "B", base, base + 1)
+            workers.append(b)
+            a.command("TRY", "LOCKED")
+            pid = int(a.command("CLAIM", "AUTHORIZED").split()[1])
+            a.suspend()
+            b.command("TRY", "BUSY")
+            expect(admin.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone(), (True,),
+                   "L'administrateur termine la session synthétique de A")
+            expect(admin.execute("SELECT count(*) FROM pg_stat_activity WHERE pid = %s", (pid,)).fetchone(),
+                   (0,), "La fin de session de A est confirmée")
+            b.command("TRY", "LOCKED")
+            b.command("RESOLVE_DIVERGENT", "BLOCKED_DIVERGENT")
+            b.command("TRY_NEW_BATCH", "NEW_BATCH_DENIED")
+            b.command("RESOLVE_DIVERGENT", "BLOCKED_DIVERGENT")
+            b.command("TRY_NEW_BATCH", "NEW_BATCH_DENIED")
+            expect(internal.execute(sql.SQL("SELECT generation, attempt, batch, previous_resolution FROM {}").format(table)).fetchone(),
+                   (1, 1, "batch_a", "blocked_divergent"), "Le créneau expérimental reste réservé et bloqué")
+            expect(control.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s", (base,)).fetchone(),
+                   ("synthetic_divergent",), "La ligne divergente reste inchangée")
+            expect(control.execute("SELECT count(*) FROM public.experimental_clients WHERE client_id = %s", (base + 1,)).fetchone(),
+                   (0,), "Le lot suivant n'a produit aucune écriture")
+            b.command("REJECT_DIVERGENCE", "DIVERGENCE_REJECTED")
+            b.command("TRY_NEW_BATCH", "NEW_BATCH_ENGAGED")
+            b.command("WRITE", "WRITTEN")
+            expect(control.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s", (base,)).fetchone(),
+                   ("synthetic_divergent",), "La ligne rejetée demeure inchangée")
+            expect(control.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s", (base + 1,)).fetchone(),
+                   ("synthetic_b",), "Le lot suivant écrit après résolution du rejet")
+            b.command("RELEASE", "RELEASED")
+            a.resume()
+            a.command("PING", "LOST")
+            a.command("RECONNECT_STALE", "STALE_DENIED tuple_obsolete")
+            expect(internal.execute(sql.SQL("SELECT previous_resolution FROM {}").format(table)).fetchone(),
+                   ("rejet_divergence",), "La disposition de rejet subsiste après réveil de A")
+            print(f"Identifiants synthétiques : {base}, {base + 1}", flush=True)
+        finally:
+            for item in workers:
+                item.close()
+            internal.execute(sql.SQL("DROP TABLE {}").format(table))
+
+
 def main():
     print("CAS 1 — Réveil de A avec sa session et son lot autorisé", flush=True)
     run_case(False)
@@ -479,6 +569,8 @@ def main():
     run_uncertain_transfer_case()
     print("CAS 6 — Confirmation du commit cible perdue, puis résolution", flush=True)
     run_uncertain_target_case()
+    print("CAS 7 — Résolution bloquée par une valeur divergente", flush=True)
+    run_divergent_case()
     print("Prototype intégré expérimental ; SPIKE-01 reste non qualifié.", flush=True)
 
 
