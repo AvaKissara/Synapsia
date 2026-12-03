@@ -33,6 +33,27 @@ Le statut de SPIKE-02 reste **non concluant dans son ensemble** tant que ses cri
 
 ## Campagne de collecte proposée
 
+### Campagne exécutée le 3 décembre 2026
+
+Une campagne a été lancée depuis un dépôt propre au commit `c1afb36779ccbd934f04efe009ad7006ba76d2ae`. L'utilisatrice rapporte que les quatorze scénarios sélectionnés ont terminé avec le code zéro. Les fichiers sont conservés sur le portable dans `.local/qualification/spike02/20261203T220425Z_4c74e6/`.
+
+Le journal communiqué pour `11-integrated-recovery` confirme le parcours d'admission et d'outbox, la confirmation RabbitMQ interceptée puis la republication, la prise en charge acquittée suivie d'un crash, la déduplication et la récupération d'un seul travail depuis PostgreSQL. Les autres journaux complets de cette campagne n'ont pas tous été transmis ni revus individuellement.
+
+L'environnement communiqué indique Linux WSL 2 `6.18.58.1-microsoft-standard-WSL2`, glibc `2.43`, Python hôte `3.14.4`, Docker Engine `29.10.1`, Compose `v5.8.1`, `MemTotal: 7714688 kB` et 16 CPU logiques disponibles. Les identifiants d'images inspectées rapportés sont :
+
+| Image inspectée lors de la campagne | Identifiant SHA-256 rapporté |
+| --- | --- |
+| `postgres:18.4` | `a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636` |
+| `rabbitmq:4.4.1` | `081a2fa04e33290157429b45fd6ec58ac4ed4007d7851fdc33d9d18f626699d7` |
+| `python:3.14.2-slim` | `1a3c6dbfd2173971abba880c3cc2ec4643690901f6ad6742d0827bae6cefc925` |
+| `synapsia-experimental-spike02-admission` | `720e947f676642641111e3e94fd3cd3a5e1ec65662689cf52292895146cd18c5` |
+| `synapsia-experimental-spike02-messaging` | `ff0e65324180251ddbc28d6ca6ab2c6778f4d397e5b4a8640d9152324589ad98` |
+| `synapsia-experimental-spike02-coordination` | `a8fd0c92735af79e36948407c1d996f70b5c12d6c228c6bfe064108a8e950853` |
+
+Ces valeurs correspondent aux images inspectées par le collecteur ; elles ne constituent pas une attestation indépendante de l'image utilisée par chaque conteneur. Les scénarios qui arrêtent RabbitMQ ont été exécutés séparément et ne font pas partie des quatorze cas de cette campagne. **SPIKE-02 reste non concluant dans son ensemble.**
+
+### Rejouer la collecte
+
 Sur le portable Ubuntu, après synchronisation et construction des trois images expérimentales :
 
 ```bash
