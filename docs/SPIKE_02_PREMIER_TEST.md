@@ -162,3 +162,13 @@ docker compose --profile tools run --rm --no-deps spike02-coordination
 Un worker distinct prend un message en charge, détient une connexion cible verrouillée, persiste son travail puis acquitte le message. Il est suspendu par le système et une absence de heartbeat est simulée dans l'état interne. Deux tentatives de reprise constatent que le verrou est détenu et que la génération ne change pas. Dans le premier cas, le worker est réveillé et termine son écriture autorisée. Dans le second, son processus est terminé de façon contrôlée ; la reprise acquiert alors le verrou, vérifie l'absence de l'effet précédent, obtient une nouvelle génération et écrit une seule ligne vérifiée indépendamment.
 
 Ce scénario réunit des mécanismes expérimentaux de SPIKE-01 et SPIKE-02, mais ne les qualifie pas dans leur ensemble. La mort du worker est confirmée explicitement dans le second cas ; elle n'est pas déduite d'un heartbeat. Le coordinateur effectue la reprise, et les transitions, autorisations, commits cible et checkpoint ne constituent pas encore le protocole métier complet. Les ressources et tables dédiées sont supprimées en fin normale ; les lignes cibles synthétiques demeurent. Une interruption peut laisser des ressources expérimentales. Toute erreur est non concluante.
+
+## Révocation après admission et messages tardifs
+
+```bash
+docker compose --profile tools run --rm --no-deps spike02-messaging /workspace/spike02_revoked_redelivery.py
+```
+
+Une demande synthétique est admise avec approbation, créneau et événement. La révocation est ensuite acceptée avant tout engagement en écriture : la même clé et les mêmes paramètres retrouvent l'exécution annulée, des paramètres incompatibles ou une nouvelle demande sont refusés et le créneau expérimental reste réservé. Deux copies de l'événement existant sont publiées ; le consommateur vérifie l'état annulé dans une transaction, conserve un seul constat dans l'inbox et ne crée aucun travail avant acquittement.
+
+Le scénario est séquentiel : il ne teste pas la course révocation contre engagement, étudiée séparément dans SPIKE-01, ni une transition de clôture et libération du créneau. Il ne lance aucune écriture cible et ne remplace ni l'API métier, ni les vérifications d'autorisation du produit. Le coordinateur publie volontairement les messages tardifs dans une topologie de test dédiée. Les tables et ressources sont supprimées en fin normale ; une interruption peut laisser des ressources expérimentales. Toute erreur est non concluante.
