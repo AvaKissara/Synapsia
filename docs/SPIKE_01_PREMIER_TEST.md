@@ -197,6 +197,16 @@ Ce scénario interne synthétique utilise trois dispositions, dont deux rejets d
 
 Les dispositions et identités de lignes sont des fixtures, non les résultats du moteur de migration ; le test ne couvre ni lots multiples, ni seuil de rejet, ni mise à jour concurrente extérieure au protocole, ni confirmation de commit interne perdue. La base cible n'est pas consultée. Les tables internes sont supprimées en fin de test ; une interruption peut les laisser présentes. Toute erreur est non concluante.
 
+## Deux lots et seuil de rejets
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-recovery /workspace/spike01_reject_threshold.py
+```
+
+Avec un seuil expérimental d'un rejet distinct, le premier lot atteint le seuil et est validé. Le second contient un rejet déjà compté et un nouveau rejet : le nombre distinct dépasse le seuil, sa transaction cible est annulée et le cumul ainsi que l'arrêt sont enregistrés dans la base interne. Le test vérifie indépendamment la conservation de la première écriture et l'absence de celle du lot déclencheur ; une tentative de lot suivant est refusée. Une ligne synthétique est conservée en cible.
+
+Les rejets et la taille de seuil sont préparés par le script ; ce test ne couvre pas leur identification par le moteur, la persistance des dispositions de toutes les lignes ni une panne entre les transactions cible et interne. Il ne prouve pas l'atomicité distribuée et ne qualifie pas le traitement complet du seuil. Les tables internes sont supprimées à la fin ; une interruption peut les laisser présentes. Toute erreur est non concluante.
+
 ## Deux contrôles de finalisation concurrente
 
 ```bash
