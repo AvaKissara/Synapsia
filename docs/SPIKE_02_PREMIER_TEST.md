@@ -35,6 +35,16 @@ Le script ajoute une table d'outbox à l'admission et au créneau global expéri
 
 La panne est injectée par le script et la transaction est explicitement annulée ; aucune perte de connexion pendant le commit n'est simulée. L'événement contient seulement des métadonnées synthétiques ; aucune publication RabbitMQ, confirmation, redélivrance ou récupération n'est testée ici. Le compte interne reste administrateur et ne représente pas les permissions du produit. Une interruption peut laisser les tables ; toute erreur est non concluante.
 
+## Répétition d'une admission après coupure du commit
+
+```bash
+docker compose --profile tools run --rm --no-deps spike02-admission /workspace/spike02_admission_commit_loss.py
+```
+
+Un proxy PostgreSQL local coupe le canal soit avant l'envoi du commit d'admission, soit après interception de sa réponse. Une nouvelle transaction répète exactement la demande en se synchronisant sur le créneau. Dans le premier cas, elle doit créer une admission après annulation de la transaction initiale ; dans le second, elle doit retrouver les identifiants de l'exécution et de l'événement déjà persistés. Le test vérifie qu'une seule admission et un seul événement en attente subsistent dans les deux cas.
+
+Le client, la clé et les paramètres sont synthétiques ; il ne s'agit pas encore d'une requête HTTP NestJS ni d'une preuve sur une API réelle. La coupure utilise `sslmode=disable` dans le réseau expérimental isolé. Le résultat ne couvre pas une panne de PostgreSQL, une collision entre organisations ou une publication RabbitMQ. Les tables dédiées sont supprimées en fin normale ; une interruption peut les laisser présentes. Toute erreur est non concluante.
+
 ## Publication confirmée et message non routé
 
 Avec les services `postgres-internal` et `rabbitmq` disponibles :
