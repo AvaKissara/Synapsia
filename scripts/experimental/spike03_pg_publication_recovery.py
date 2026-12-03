@@ -10,15 +10,17 @@ import tempfile
 import uuid
 from pathlib import Path
 
+import psycopg
 from psycopg import sql
 
+from spike01_commit_disconnect import Proxy
 from spike01_network_recovery import internal_connect
 from spike01_sqlalchemy import expect
 from spike03_pg_receipt import DATA, DIGEST, register, verify
 
 
 INTERRUPTED = 73
-STAGES = ("before_publish", "after_publish", "receipt_uncommitted", "receipt_committed")
+STAGES = ("before_publish", "after_publish", "receipt_uncommitted", "receipt_committed", "receipt_reply_lost")
 
 
 def producer(root, table, stage):
@@ -29,6 +31,32 @@ def producer(root, table, stage):
         os._exit(INTERRUPTED)
     os.link(pending, root / "artifact.json")
     if stage == "after_publish":
+        os._exit(INTERRUPTED)
+    if stage == "receipt_reply_lost":
+        proxy = Proxy(host="postgres-internal")
+        connection = None
+        try:
+            password = Path("/run/secrets/internal_db_password").read_text(encoding="utf-8").strip()
+            connection = psycopg.connect(host="127.0.0.1", port=proxy.port, dbname="synapsia_internal",
+                                         user="synapsia_admin", password=password, sslmode="disable",
+                                         connect_timeout=10, autocommit=True, cursor_factory=psycopg.ClientCursor)
+            connection.execute("BEGIN")
+            if register(connection, table, "rev-1", DIGEST) != "CREATED":
+                raise RuntimeError("reçu initial inattendu")
+            proxy.intercept_commit.set()
+            try:
+                connection.execute("COMMIT")
+            except psycopg.Error:
+                print("COMMIT_UNACKNOWLEDGED", flush=True)
+            else:
+                raise RuntimeError("confirmation de commit inattendue")
+            if not proxy.commit_response_seen.wait(timeout=10):
+                raise RuntimeError("réponse COMMIT non interceptée")
+            print("COMMIT_INTERCEPTED", flush=True)
+        finally:
+            if connection is not None:
+                connection.close()
+            proxy.close()
         os._exit(INTERRUPTED)
     with internal_connect() as connection:
         connection.execute("BEGIN")
@@ -79,8 +107,11 @@ def run_case(control, table, table_name, root, stage):
     control.execute(sql.SQL("TRUNCATE {}").format(table))
     process = child(root, table_name, stage)
     expect(process.returncode, INTERRUPTED, "Fin du producteur confirmée au point choisi")
+    if stage == "receipt_reply_lost":
+        expect(process.stdout.splitlines(), ["COMMIT_UNACKNOWLEDGED", "COMMIT_INTERCEPTED"],
+               "Le producteur ne reçoit pas la réponse COMMIT interceptée")
     expect((root / "artifact.json").exists(), stage != "before_publish", "Présence du nom publié conforme à la frontière")
-    expect(count(control, table), 1 if stage == "receipt_committed" else 0,
+    expect(count(control, table), 1 if stage in ("receipt_committed", "receipt_reply_lost") else 0,
            "État du reçu indépendant conforme à la frontière")
     if stage in ("after_publish", "receipt_uncommitted"):
         try:
@@ -92,7 +123,7 @@ def run_case(control, table, table_name, root, stage):
     resumed = child(root, table_name, "recover")
     if resumed.returncode != 0:
         raise RuntimeError("reprise non concluante : " + resumed.stderr.strip())
-    expect(resumed.stdout.strip(), "IDENTICAL" if stage == "receipt_committed" else "CREATED",
+    expect(resumed.stdout.strip(), "IDENTICAL" if stage in ("receipt_committed", "receipt_reply_lost") else "CREATED",
            "Le nouveau processus retrouve ou enregistre le reçu")
     expect(count(control, table), 1, "Un seul reçu est durablement visible")
     expect(verify(control, table, root / "artifact.json")["duplicate_references"], [1, 3],
