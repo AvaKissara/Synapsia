@@ -240,4 +240,16 @@ Un proxy TCP local relaie une connexion vers la base interne. Le premier cas cou
 
 Ce scénario utilise une connexion synthétique et une table simplifiée, sans worker suspendu, session cible précédente, résolution de lot ou API métier. L'absence de réponse au client est injectée par le proxy ; elle ne représente pas toutes les pannes possibles. `sslmode=disable` est limité au réseau expérimental et aux secrets de démonstration. Un délai ou une autre erreur est non concluant ; la reprise ne force jamais le verrou cible.
 
+## Worker : arrêt et révocation contre engagement
+
+Avec l'image `spike01-coordination` construite :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-coordination /workspace/spike01_worker_decisions.py
+```
+
+Quatre ordres sont exécutés : arrêt puis engagement, engagement puis arrêt, révocation puis engagement, engagement puis révocation. Un processus worker conserve une session cible verrouillée ; une transaction interne arbitre l'engagement avec la décision de l'acteur. Une barrière observe avec `pg_blocking_pids` l'attente de la transaction concurrente avant de valider la première. Une connexion indépendante vérifie les effets réels dans la cible. Quand l'arrêt suit l'engagement, il est conservé et empêche le lot suivant ; quand l'engagement précède la révocation, cette dernière n'est pas acceptée.
+
+Ce worker et l'acteur accèdent directement à une table interne simplifiée ; il n'y a ni API ni identité complète de lot, génération ou session. La terminaison du lot est simulée et aucune panne n'est injectée. Le scénario ne vérifie pas les messages tardifs ni le cycle métier complet. Les tables internes sont supprimées à la fin ; les lignes cibles synthétiques des lots engagés sont conservées. Les secrets sont expérimentaux et `sslmode=disable` est limité au réseau isolé. Toute erreur est non concluante.
+
 Conserver la sortie, le commit utilisé et les versions réelles de Docker et PostgreSQL dans le compte rendu de l'expérimentation, sans secrets. Pour qualifier SPIKE-01, réaliser et documenter tous les scénarios et critères de [son protocole](SPIKES.md#spike-01--coordination-et-exclusion-des-écritures).
