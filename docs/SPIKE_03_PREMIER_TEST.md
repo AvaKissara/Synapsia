@@ -198,6 +198,16 @@ Deux processus de reprise attendent une barrière puis sont libérés après int
 
 La reprise utilise le résultat synthétique connu et un fichier déjà publié ; elle ne teste pas la concurrence pour publier le fichier absent, le nettoyage ou l'autorité des producteurs. PostgreSQL et le système de fichiers ne sont pas atomiques ensemble. La table temporaire est supprimée en fin normale ; une interruption brutale peut la laisser en place. Ce scénario ne qualifie pas SPIKE-03.
 
+## Chevauchement forcé de deux reprises
+
+```bash
+docker compose --profile tools run --rm --no-deps spike02-admission /workspace/spike03_pg_blocked_recovery.py
+```
+
+Le producteur initial laisse un artefact publié sans reçu. Deux processus de reprise ouvrent chacun une transaction : le premier prépare le reçu, puis attend une barrière avant commit. Le second tente le même enregistrement ; une connexion indépendante doit observer le premier parmi ses bloqueurs via `pg_blocking_pids`. Dans un cas, le premier valide et le second retrouve le reçu ; dans l'autre, le premier processus est terminé avant commit et le second crée le reçu après rollback. Les deux cas vérifient ensuite un seul reçu et l'artefact.
+
+Le test contrôle explicitement cet ordre, sans démontrer tous les entrelacements possibles. Il ne couvre ni des révisions différentes dans ce parcours, ni publication concurrente du fichier absent, ni autorisations et nettoyage du produit. Le compte PostgreSQL est expérimental et la table à nom aléatoire est supprimée en fin normale ; une interruption brutale peut la laisser en place. SPIKE-03 reste non qualifié.
+
 ## Mesures exploratoires du traitement en mémoire
 
 Après installation de Polars dans l'environnement virtuel décrit plus haut :
