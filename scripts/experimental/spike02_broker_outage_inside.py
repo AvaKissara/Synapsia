@@ -4,6 +4,7 @@
 import logging
 import socket
 import sys
+import time
 import uuid
 import warnings
 
@@ -13,6 +14,21 @@ from psycopg import sql
 from spike01_network_recovery import internal_connect
 from spike01_sqlalchemy import expect
 from spike02_confirm_loss import parameters, payload, publish
+
+
+def wait_amqp():
+    # rabbitmq-diagnostics ping checks the node, not necessarily AMQP login.
+    deadline = time.monotonic() + 45
+    last_error = None
+    while time.monotonic() < deadline:
+        try:
+            return pika.BlockingConnection(parameters("rabbitmq"))
+        except (pika.exceptions.AMQPConnectionError, socket.gaierror) as exc:
+            last_error = type(exc).__name__
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(2, remaining))
+    raise RuntimeError(f"AMQP indisponible après attente bornée ({last_error})")
 
 
 def main(phase, table_name, event_id):
@@ -47,7 +63,8 @@ def main(phase, table_name, event_id):
             suffix = uuid.uuid4().hex
             exchange = "synapsia.spike02.outage." + suffix
             queue_name = "synapsia.spike02.outage.queue." + suffix
-            connection = pika.BlockingConnection(parameters("rabbitmq"))
+            connection = wait_amqp()
+            print("OK Connexion AMQP authentifiée après redémarrage", flush=True)
             channel = None
             exchange_created = False
             queue_created = False
