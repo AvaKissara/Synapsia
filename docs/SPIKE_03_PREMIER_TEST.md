@@ -110,6 +110,16 @@ Deux threads sont synchronisés par des barrières, sans attente aléatoire : le
 
 La modification intervient uniquement aux frontières contrôlées. Une écriture entre vérification et publication ou utilisation reste possible ; une modification temporaire suivie d'une restauration avant vérification n'est pas détectée. Ces contrôles ne prouvent ni verrouillage, ni immutabilité du stockage, ni protection contre une altération hostile. L'interruption est une pause synchronisée, pas un crash ou une coupure d'alimentation. L'expérience utilise un dossier temporaire synthétique et le prototype en mémoire.
 
+## Deux passes sur une capture en mémoire
+
+```bash
+python3 scripts/experimental/spike03_snapshot_two_pass.py
+```
+
+Ce scénario expérimental capture les octets source dans un objet `bytes`, vérifie leur empreinte, puis emploie exactement cet objet pour deux passes. La première construit un artefact de doublons associé à l'empreinte et à la révision ; la seconde vérifie l'artefact et retrouve les mêmes valeurs et références après modification de la source initiale. Il refuse aussi une nouvelle capture incompatible, des octets de capture différents et un artefact altéré ou associé à une autre révision. Aucun accès à la cible ni aucune écriture métier n'est effectué.
+
+La lecture utilise ici un dialecte et une validation simplifiés propres à la fixture, sans intégration au lecteur CSV complet ni au prototype Polars. L'expérience ne décide pas qu'une source modifiée reste autorisée : les contrôles d'identité et d'autorisation avant écriture restent obligatoires. La capture et l'artefact sont en mémoire dans un processus, sans reprise après interruption, mécanisme de publication durable ni preuve de protection du stockage. Le calcul d'empreinte ne protège pas contre une modification hostile simultanée du contenu et des métadonnées.
+
 ## Mesures exploratoires du traitement en mémoire
 
 Après installation de Polars dans l'environnement virtuel décrit plus haut :
