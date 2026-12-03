@@ -100,6 +100,16 @@ Dans un dossier temporaire synthétique, ce scénario capture les octets après 
 
 La publication utilise `os.replace` dans un seul dossier et processus, sans simuler une coupure d'alimentation ni démontrer la durabilité après crash système. Les empreintes détectent les modifications accidentelles de ce scénario, elles ne constituent pas une authentification contre une modification hostile des métadonnées et du contenu. La source peut encore changer après sa dernière vérification : ce prototype ne garantit pas l'immuabilité concurrente ni la protection physique du stockage. Il charge source et artefact en mémoire et ne couvre ni nettoyage d'orphelins, ni concurrence, ni les véritables artefacts du produit.
 
+## Modification concurrente de la source
+
+```bash
+python3 scripts/experimental/spike03_source_race.py
+```
+
+Deux threads sont synchronisés par des barrières, sans attente aléatoire : le scénario modifie la source synthétique après préparation mais avant publication, puis dans un cas distinct après publication mais avant réutilisation. La modification conserve la taille du fichier. Le contrôle par empreinte doit la refuser, empêcher la publication dans le premier cas et empêcher la remise du résultat dans le second. Le second cas vérifie ensuite le contenu de l'artefact après restauration des octets initiaux.
+
+La modification intervient uniquement aux frontières contrôlées. Une écriture entre vérification et publication ou utilisation reste possible ; une modification temporaire suivie d'une restauration avant vérification n'est pas détectée. Ces contrôles ne prouvent ni verrouillage, ni immutabilité du stockage, ni protection contre une altération hostile. L'interruption est une pause synchronisée, pas un crash ou une coupure d'alimentation. L'expérience utilise un dossier temporaire synthétique et le prototype en mémoire.
+
 ## Mesures exploratoires du traitement en mémoire
 
 Après installation de Polars dans l'environnement virtuel décrit plus haut :
