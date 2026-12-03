@@ -1,7 +1,7 @@
 # Synapsia — Protocoles des spikes techniques
 
 **Version :** 0.1  
-**Statut :** protocoles proposés ; SPIKE-01 en cours, SPIKE-02 et SPIKE-03 non exécutés.
+**Statut :** protocoles proposés ; SPIKE-01 et SPIKE-02 en cours, SPIKE-03 non exécuté.
 
 **Date :** 2026-12-02
 
@@ -35,6 +35,8 @@ Références : [feuille de route](ROADMAP.md), [architecture](ARCHITECTURE.md), 
 **Critères de réussite :** aucun effet de B tant que A détient le verrou ; aucune écriture tardive d'A après reprise effective ; pas de doublon ni d'écriture hors lot autorisé dans les scénarios testés ; intention d'arrêt conservée ; effets incertains signalés ou résolus avant progression ; tous les effets constatés indépendamment dans la cible. Une session dont la fin ne peut être établie laisse le travail bloqué, sans reprise forcée. Tester aussi que la connexion détenant le verrou ne peut être rendue au pool ni réutilisée avec une ancienne autorisation.
 
 ## SPIKE-02 — Outbox et récupération durable
+
+**Suivi des observations :** [bilan provisoire de SPIKE-02](SPIKE_02_BILAN_PROVISOIRE.md). Les expérimentations partielles ne constituent pas une qualification du spike ou des ADR.
 
 **Objectif :** tester admission, publication fiable et prise en charge récupérable avec PostgreSQL interne et RabbitMQ réels. Références : ADR 0001/0002, CA-06 et ENF-020/028.
 
