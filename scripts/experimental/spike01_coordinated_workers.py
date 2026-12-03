@@ -14,7 +14,7 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
-from spike01_commit_disconnect import connect
+from spike01_commit_disconnect import Proxy, connect
 from spike01_network_recovery import internal_connect
 from spike01_sqlalchemy import LOCK_KEY, expect
 
@@ -30,7 +30,8 @@ def worker(table_name, identity, row_a, row_b):
     password = Path("/run/secrets/target_writer_password").read_text(encoding="utf-8").strip()
     token = uuid.uuid4().hex
     execution = "synthetic_execution"
-    generation, attempt, batch = (1, 1, "batch_a") if identity == "A" else (2, 2, "batch_b")
+    generation, attempt, batch = {"A": (1, 1, "batch_a"), "B": (2, 2, "batch_b"),
+                                  "C": (3, 3, "batch_c")}[identity]
     target = connect(password)
     internal = internal_connect()
     holds_lock = False
@@ -66,13 +67,64 @@ def worker(table_name, identity, row_a, row_b):
                 if internal.execute(query, (token, resolution, execution)).fetchone() != (2,):
                     raise RuntimeError("Takeover authority denied")
                 print("TAKEN_OVER " + resolution, flush=True)
+            elif command == "TAKEOVER_UNCERTAIN":
+                if not holds_lock or identity != "B":
+                    raise RuntimeError("Invalid uncertain transfer")
+                previous = target.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s",
+                                          (row_a,)).fetchone()
+                if previous is not None:
+                    raise RuntimeError("Previous lot unexpectedly present")
+                internal_password = Path("/run/secrets/internal_db_password").read_text(encoding="utf-8").strip()
+                proxy = Proxy(host="postgres-internal")
+                uncertain = None
+                try:
+                    uncertain = psycopg.connect(host="127.0.0.1", port=proxy.port, dbname="synapsia_internal",
+                                                user="synapsia_admin", password=internal_password,
+                                                sslmode="disable", connect_timeout=10, autocommit=True,
+                                                cursor_factory=psycopg.ClientCursor)
+                    uncertain.execute("BEGIN")
+                    query = sql.SQL("UPDATE {} SET generation = 2, attempt = 2, session_token = %s, "
+                                    "batch = 'batch_b', previous_resolution = 'absent' "
+                                    "WHERE execution = %s AND generation = 1 AND attempt = 1 "
+                                    "RETURNING generation").format(table)
+                    if uncertain.execute(query, (token, execution)).fetchone() != (2,):
+                        raise RuntimeError("Uncertain transfer precondition failed")
+                    proxy.intercept_commit.set()
+                    try:
+                        uncertain.execute("COMMIT")
+                    except psycopg.Error:
+                        pass
+                    else:
+                        raise RuntimeError("Transfer commit unexpectedly confirmed")
+                    if not proxy.commit_response_seen.wait(timeout=10):
+                        raise RuntimeError("Internal COMMIT response not intercepted")
+                    print("TRANSFER_UNCERTAIN", flush=True)
+                finally:
+                    if uncertain is not None:
+                        uncertain.close()
+                    proxy.close()
+            elif command == "TAKEOVER_NEXT":
+                if not holds_lock or identity != "C":
+                    raise RuntimeError("Invalid next takeover")
+                previous = target.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s",
+                                          (row_b,)).fetchone()
+                if previous is not None:
+                    raise RuntimeError("Uncertain worker's batch unexpectedly present")
+                query = sql.SQL("UPDATE {} SET generation = 3, attempt = 3, session_token = %s, "
+                                "batch = 'batch_c', previous_resolution = 'absent' "
+                                "WHERE execution = %s AND generation = 2 AND attempt = 2 AND batch = 'batch_b' "
+                                "RETURNING generation").format(table)
+                if internal.execute(query, (token, execution)).fetchone() != (3,):
+                    raise RuntimeError("Next takeover precondition failed")
+                print("TAKEN_OVER_NEXT absent", flush=True)
             elif command == "WRITE":
                 query = sql.SQL("SELECT count(*) FROM {} WHERE execution = %s AND generation = %s "
                                 "AND attempt = %s AND session_token = %s AND batch = %s").format(table)
                 if not holds_lock or internal.execute(query, (execution, generation, attempt, token, batch)).fetchone() != (1,):
                     print("DENIED", flush=True)
                     continue
-                row_id, value = (row_a, "synthetic_a") if identity == "A" else (row_b, "synthetic_b")
+                row_id, value = {"A": (row_a, "synthetic_a"), "B": (row_b, "synthetic_b"),
+                                 "C": (row_b, "synthetic_c")}[identity]
                 target.execute("INSERT INTO public.experimental_clients (client_id, name) VALUES (%s, %s)",
                                (row_id, value))
                 print("WRITTEN", flush=True)
@@ -284,6 +336,58 @@ def run_continuity_case(crash_replacement):
             internal.execute(sql.SQL("DROP TABLE {}").format(table))
 
 
+def run_uncertain_transfer_case():
+    table_name = "spike01_workers_" + uuid.uuid4().hex
+    table = sql.Identifier(table_name)
+    base = secrets.randbelow(2**61) * 2 + 1
+    password = Path("/run/secrets/target_writer_password").read_text(encoding="utf-8").strip()
+    workers = []
+    with internal_connect() as internal, admin_connect() as admin, connect(password) as control:
+        internal.execute(sql.SQL("CREATE TABLE {} (execution text PRIMARY KEY, generation integer NOT NULL, "
+                                 "attempt integer NOT NULL, session_token text, batch text, previous_resolution text)").format(table))
+        try:
+            internal.execute(sql.SQL("INSERT INTO {} (execution, generation, attempt) VALUES "
+                                     "('synthetic_execution', 1, 1)").format(table))
+            a = Worker(table_name, "A", base, base + 1)
+            workers.append(a)
+            b = Worker(table_name, "B", base, base + 1)
+            workers.append(b)
+            a.command("TRY", "LOCKED")
+            pid = int(a.command("CLAIM", "AUTHORIZED").split()[1])
+            a.suspend()
+            b.command("TRY", "BUSY")
+            expect(admin.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone(), (True,),
+                   "L'administrateur termine la session synthétique de A")
+            expect(admin.execute("SELECT count(*) FROM pg_stat_activity WHERE pid = %s", (pid,)).fetchone(),
+                   (0,), "La fin de session de A est confirmée")
+            b.command("TRY", "LOCKED")
+            b.command("TAKEOVER_UNCERTAIN", "TRANSFER_UNCERTAIN")
+            # The worker does not infer a failed transfer from its lost reply.
+            b.proc.kill()
+            b.proc.wait(timeout=5)
+            print("OK Worker B interrompu après perte de confirmation", flush=True)
+            c = Worker(table_name, "C", base, base + 1)
+            workers.append(c)
+            c.command("TRY", "LOCKED")
+            expect(internal.execute(sql.SQL("SELECT generation, attempt, batch FROM {}").format(table)).fetchone(),
+                   (2, 2, "batch_b"), "La reprise relit le transfert effectivement validé")
+            c.command("TAKEOVER_NEXT", "TAKEN_OVER_NEXT absent")
+            c.command("WRITE", "WRITTEN")
+            c.command("RELEASE", "RELEASED")
+            a.resume()
+            a.command("PING", "LOST")
+            a.command("RECONNECT_STALE", "STALE_DENIED tuple_obsolete")
+            expect(control.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s", (base,)).fetchone(),
+                   None, "Aucun effet du lot A n'est visible")
+            expect(control.execute("SELECT name FROM public.experimental_clients WHERE client_id = %s", (base + 1,)).fetchone(),
+                   ("synthetic_c",), "Seul l'effet du lot de reprise est visible")
+            print(f"Identifiants synthétiques : {base}, {base + 1}", flush=True)
+        finally:
+            for item in workers:
+                item.close()
+            internal.execute(sql.SQL("DROP TABLE {}").format(table))
+
+
 def main():
     print("CAS 1 — Réveil de A avec sa session et son lot autorisé", flush=True)
     run_case(False)
@@ -293,6 +397,8 @@ def main():
     run_continuity_case(False)
     print("CAS 4 — Interruption de B avant transfert d'autorité", flush=True)
     run_continuity_case(True)
+    print("CAS 5 — Confirmation du transfert de B perdue, puis reprise", flush=True)
+    run_uncertain_transfer_case()
     print("Prototype intégré expérimental ; SPIKE-01 reste non qualifié.", flush=True)
 
 
