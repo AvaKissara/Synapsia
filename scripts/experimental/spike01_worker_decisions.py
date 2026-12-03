@@ -18,8 +18,9 @@ from spike01_sqlalchemy import LOCK_KEY, expect
 
 
 def engage_statement(table):
-    return sql.SQL("UPDATE {} SET engaged = true WHERE NOT stop_requested AND NOT revoked AND NOT engaged "
-                   "RETURNING engaged").format(table)
+    return sql.SQL("UPDATE {} SET engaged = true, session_token = %s, batch = %s "
+                   "WHERE execution = 'synthetic_execution' AND generation = 1 AND attempt = 1 "
+                   "AND NOT stop_requested AND NOT revoked AND NOT engaged RETURNING engaged").format(table)
 
 
 def worker(table_name, row_id):
@@ -28,13 +29,15 @@ def worker(table_name, row_id):
     with connect(password) as target, internal_connect() as internal:
         if not target.execute("SELECT pg_try_advisory_lock(%s)", (LOCK_KEY,)).fetchone()[0]:
             raise RuntimeError("Target lock unavailable")
+        target_pid = target.execute("SELECT pg_backend_pid()").fetchone()[0]
+        session_token = uuid.uuid4().hex
         pid = internal.execute("SELECT pg_backend_pid()").fetchone()[0]
         print(f"READY {pid}", flush=True)
         for line in sys.stdin:
             command = line.strip()
             if command in ("PREPARE", "ENGAGE"):
                 internal.execute("BEGIN")
-                admitted = internal.execute(engage_statement(table)).fetchone() is not None
+                admitted = internal.execute(engage_statement(table), (session_token, "batch_a")).fetchone() is not None
                 if command == "ENGAGE":
                     internal.execute("COMMIT")
                     print("ENGAGED" if admitted else "DENIED", flush=True)
@@ -45,8 +48,10 @@ def worker(table_name, row_id):
                 print("COMMITTED", flush=True)
             elif command == "WRITE":
                 # This models a lot already engaged before a later stop request.
-                admitted = internal.execute(sql.SQL("SELECT engaged, revoked FROM {}").format(table)).fetchone()
-                if admitted != (True, False):
+                admitted = internal.execute(sql.SQL("SELECT engaged, revoked, execution, generation, attempt, "
+                                                    "session_token, batch FROM {}").format(table)).fetchone()
+                expected = (True, False, "synthetic_execution", 1, 1, session_token, "batch_a")
+                if admitted != expected or target.execute("SELECT pg_backend_pid()").fetchone()[0] != target_pid:
                     print("WRITE_DENIED", flush=True)
                     continue
                 target.execute("INSERT INTO public.experimental_clients (client_id, name) VALUES (%s, %s)",
@@ -54,7 +59,7 @@ def worker(table_name, row_id):
                 print("WRITTEN", flush=True)
             elif command == "NEXT":
                 internal.execute(sql.SQL("UPDATE {} SET engaged = false").format(table))
-                next_lot = internal.execute(engage_statement(table)).fetchone()
+                next_lot = internal.execute(engage_statement(table), (session_token, "batch_b")).fetchone()
                 print("NEXT_ENGAGED" if next_lot else "NEXT_DENIED", flush=True)
             else:
                 raise RuntimeError("Unknown worker command")
@@ -123,9 +128,10 @@ def run_case(action, action_first):
     thread = None
     with internal_connect() as control, internal_connect() as operator, connect(password) as target_control:
         control.execute(sql.SQL("CREATE TABLE {} (engaged boolean NOT NULL, stop_requested boolean NOT NULL, "
-                                "revoked boolean NOT NULL)").format(table))
+                                "revoked boolean NOT NULL, execution text NOT NULL, generation integer NOT NULL, "
+                                "attempt integer NOT NULL, session_token text, batch text)").format(table))
         try:
-            control.execute(sql.SQL("INSERT INTO {} VALUES (false, false, false)").format(table))
+            control.execute(sql.SQL("INSERT INTO {} VALUES (false, false, false, 'synthetic_execution', 1, 1, NULL, NULL)").format(table))
             worker_process = Worker(table_name, row_id)
             worker_pid = int(worker_process.receive("READY").split()[1])
             operator_pid = operator.execute("SELECT pg_backend_pid()").fetchone()[0]
@@ -141,6 +147,10 @@ def run_case(action, action_first):
                 operator.execute("COMMIT")
                 worker_process.receive("DENIED")
                 worker_process.command("WRITE", "WRITE_DENIED")
+                if action == "revoke":
+                    worker_process.command("ENGAGE", "DENIED")
+                    worker_process.command("WRITE", "WRITE_DENIED")
+                    print("OK Une tentative tardive ne réactive pas l'exécution révoquée", flush=True)
                 expect(target_control.execute("SELECT count(*) FROM public.experimental_clients WHERE client_id = %s",
                                               (row_id,)).fetchone()[0], 0, "Aucune écriture cible après la décision prioritaire")
             else:
