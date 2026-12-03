@@ -5,7 +5,8 @@
 **Date :** 2026-12-02  
 **Références :** AR-04, EF-052/062/071/081, CA-05/09/10.
 
-**Qualification :** Non testé  
+**Qualification :** Partiellement testé sur prototype — non qualifié dans son ensemble
+
 **ADR liés :** [0003](0003-exclusion-des-ecritures-cibles.md), [0006](0006-fichiers-rapports-et-purge.md), [0007](0007-traitement-csv-et-memoire.md).
 
 ## Contexte
@@ -29,5 +30,7 @@ L'intention persistée ne démontre aucun effet ; le résultat d'une instruction
 Un checkpoint écrit avant la cible risque de masquer une perte ; l'écrire après laisse une fenêtre incertaine. Un journal de preuve dans la cible modifierait les hypothèses de droits ou de structure. La proposition garde ces contraintes mais peut ne pas attribuer toutes les écritures après panne.
 
 ## Qualification et questions ouvertes
+
+Les expériences rapportées ont observé des coupures avant commit et après interception d'une réponse cible, une résolution prudente, ainsi qu'une finalisation interne synthétique avec dispositions, compteur et checkpoint. Au commit `05507fc`, un parcours coordonné a également relié commit cible incertain, finalisation multi-lignes et répétitions. Voir le [bilan provisoire de SPIKE-01](../SPIKE_01_BILAN_PROVISOIRE.md) pour les limites et la traçabilité. Le bilan métier complet, les seuils dans ce parcours et les comportements des composants du produit restent à qualifier.
 
 Définir les preuves recevables, la résolution d'une cible indisponible et le protocole de finalisation. Injecter une panne avant commit, après commit et avant checkpoint, une confirmation perdue et une erreur SQL non isolable ; vérifier la cible et le bilan indépendamment. Mesurer les stratégies d'isolation.

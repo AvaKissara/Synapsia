@@ -5,7 +5,8 @@
 **Date :** 2026-12-02  
 **Références :** AR-03, TS-04, IDM-07–09, ENF-028, CA-06/08/14.
 
-**Qualification :** Non testé — expérimentation requise  
+**Qualification :** Partiellement testé sur prototype — non qualifié dans son ensemble
+
 **ADR liés :** [0002](0002-admission-outbox-et-rabbitmq.md), [0004](0004-preuves-et-commits-incertains.md), [0008](0008-identite-technique-et-secrets.md).
 
 ## Contexte
@@ -29,6 +30,8 @@ Le runbook prévoit une session indéfiniment bloquée : suspendre la reprise ef
 Un bail interne seul est insuffisant face à un worker ancien. Ajouter un marqueur ou des mécanismes dans la cible peut renforcer d'autres garanties, mais modifierait les droits ou structures admis ; cela requiert un arbitrage de périmètre. Le verrou proposé privilégie la sécurité à la disponibilité et peut maintenir une exécution bloquée.
 
 ## Qualification et questions ouvertes
+
+Au commit `05507fc`, l'exécution rapportée des onze cas coordonnés a notamment exercé la suspension et le réveil de workers, la terminaison d'une session cible, le refus du chemin normal d'écriture après reconnexion et la libération puis la reprise du verrou. Des essais précédents ont également observé `NullPool`, la fin de session et les limites de droits. La portée, les comptes rendus et leurs limites sont détaillés dans le [bilan provisoire de SPIKE-01](../SPIKE_01_BILAN_PROVISOIRE.md). Ces observations ne qualifient ni tous les chemins du futur worker, ni un protocole API complet ; elles ne suffisent pas à déclarer SPIKE-01 concluant.
 
 Définir clé de verrou, identité de cible, collisions, lecture concurrente et fin des sessions. Tester suspension après autorisation, tentative de reprise, réveil de l'ancien worker après reprise effective, perte/reconnexion, rollback, crash, arrêt et révocation, en vérifiant les effets réels. Vérifier les droits et comportements du pilote et du pool ; aucune garantie ne sera revendiquée avant preuve.
 

@@ -38,7 +38,17 @@ La sortie des essais a été examinée dans la conversation ; les fichiers de so
 
 La révocation avant engagement a été testée dans un modèle de worker distinct du prototype de reprise. L'arrêt après engagement et la finalisation multi-lignes ont depuis été combinés séparément avec un commit cible incertain. Le contrôle de répétition incompatible est orchestré sous verrou dans le test ; il n'est pas encore implémenté dans une API métier. La campagne détaillée ci-dessous précède ces derniers changements et ne les prouve pas.
 
-Une revue ultérieure a identifié une limite plus précise du test de reconnexion : avant l'ajout du contrôle commun de continuité, la commande spéciale de diagnostic refusait l'ancien jeton, mais le chemin normal d'écriture n'était pas exercé dans ce cas et pouvait accepter le tuple encore courant après reconnexion. La campagne précédente ne prouve donc pas cette protection. Le prototype a été modifié pour lier localement l'autorisation à l'objet de connexion et tester la commande normale après reconnexion ; ce correctif doit être exécuté et reste distinct d'une garantie du futur produit.
+Une revue ultérieure a identifié une limite plus précise du test de reconnexion : avant l'ajout du contrôle commun de continuité, la commande spéciale de diagnostic refusait l'ancien jeton, mais le chemin normal d'écriture n'était pas exercé dans ce cas et pouvait accepter le tuple encore courant après reconnexion. La campagne précédente ne prouve donc pas cette protection. Le prototype a été modifié pour lier localement l'autorisation à l'objet de connexion et tester la commande normale après reconnexion ; ce contrôle reste distinct d'une garantie du futur produit.
+
+Depuis cette revue, l'utilisatrice a communiqué une exécution réussie des onze cas coordonnés au commit `05507fc` : le cas de reconnexion a exercé la commande normale d'écriture et confirmé indépendamment l'absence de ligne. Le dernier cas a également vérifié une demande répétée de verrou, sa libération unique et le refus de l'ancienne autorisation après réacquisition sur la même connexion. Ces observations portent sur le prototype et une sortie communiquée ; elles ne démontrent pas tous les chemins du futur worker. La campagne des douze scénarios n'a pas été rejouée et archivée sur ce commit dans les éléments communiqués.
+
+## Décision de qualification provisoire
+
+Les ADR [0003](adr/0003-exclusion-des-ecritures-cibles.md) et [0004](adr/0004-preuves-et-commits-incertains.md) passent de « non testé » à **partiellement testé sur prototype**, sans qualification globale. Leurs décisions restent acceptées, sous réserve de leurs limites existantes ; ce changement de statut ne valide pas le MVP ni une implémentation de production.
+
+La conclusion globale de SPIKE-01 reste **non concluante** tant que les preuves ne couvrent pas les critères du protocole dans un périmètre et une version précisément figés. En particulier, il reste à établir la conservation du créneau quand la fin de session ne peut être démontrée, à relier la révocation aux scénarios de reprise et à vérifier le cycle complet d'autorité, la clôture sûre et le bilan métier. Le test d'indisponibilité générale de la cible reste distinct des workers coordonnés. La conformité des futures API et du produit devra être testée séparément.
+
+La feuille de route autorise à préparer SPIKE-02 en parallèle ; une absence de qualification de SPIKE-01 ne doit pas être présentée comme une réussite, ni servir de preuve pour les premières écritures du produit. Une décision de passage à un autre spike conserve ces écarts ouverts.
 
 ## Prochaine tranche proposée
 
