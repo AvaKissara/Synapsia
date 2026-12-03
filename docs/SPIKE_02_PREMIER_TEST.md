@@ -141,3 +141,13 @@ docker compose --profile tools run --rm --no-deps spike02-messaging /workspace/s
 Deux files expérimentales sont créées, mais seule la mauvaise est liée à la clé de routage. Une publication `mandatory` est confirmée sans retour : le test constate que la file attendue est vide et que l'autre file a reçu l'événement, puis enregistre un état bloqué. Il corrige la topologie de test, republie avec le même identifiant et vérifie le contenu dans la file attendue. Les messages et les ressources sont exclusivement synthétiques ; les deux files, l'exchange et la table sont supprimés en fin normale.
 
 L'observation directe des deux files est possible car ce test les contrôle et qu'aucun autre consommateur n'y accède. Ce n'est pas un mécanisme général de détection de mauvaise route en production : `mandatory` et une confirmation n'identifient pas la file destinataire, et une lecture dans la file attendue peut entrer en concurrence avec de vrais consommateurs. La stratégie réelle de validation de topologie reste à concevoir. La première livraison est acquittée dans la mauvaise file par le test ; la republication n'est pas une preuve d'absence d'effet côté consommateur réel. Une interruption peut laisser des ressources expérimentales ; toute erreur est non concluante.
+
+## Parcours intégré d'admission et récupération
+
+```bash
+docker compose --profile tools run --rm --no-deps spike02-messaging /workspace/spike02_integrated_recovery.py
+```
+
+Ce parcours réutilise les prototypes précédents pour une même exécution et un même identifiant d'événement : admission avec approbation, créneau et outbox ; interception d'une confirmation RabbitMQ et interruption du relais ; republication avec le même identifiant ; prise en charge durable par un worker, acquittement puis interruption de ce worker ; déduplication de la seconde livraison ; enfin récupération du travail dans PostgreSQL sans nouvelle livraison. Le test vérifie qu'une seule entrée d'inbox et une seule prise en charge subsistent.
+
+Le coordinateur connaît explicitement la fin du worker et appelle lui-même la récupération ; il ne s'agit pas encore d'un service de reprise autonome. Aucune écriture cible ni protection contre un ancien worker encore vivant n'est exercée. L'admission et le relais sont des prototypes Python, sans API NestJS ni validation de topologie de production. Les tables et la topologie dédiées sont supprimées en fin normale ; une interruption peut laisser des ressources expérimentales. Toute erreur est non concluante.
