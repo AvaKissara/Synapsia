@@ -51,6 +51,16 @@ Les fichiers sont placés dans `.local/spike03/numeric/` ; le générateur refus
 
 Ces exemples ne démontrent ni les règles complètes de conversion du produit, ni les conversions ou collations d'une base cible. Les deux clés Unicode de séquences distinctes restent distinctes dans ce candidat Python, sans préjuger de la collation PostgreSQL. Polars et les performances ne sont pas évalués.
 
+## Doublons globaux et frontières de lots
+
+```bash
+python3 scripts/experimental/spike03_global_batches.py
+```
+
+Le scénario construit 1 205 lignes synthétiques, trois groupes de clés composites dupliquées répartis sur plusieurs frontières de lots, deux clés invalides et trois dates invalides, dont deux sur des doublons. Les attendus sont déclarés dans le scénario : 13 lignes rejetées distinctes et 1 192 lignes sélectionnées. L'analyse Python est effectuée sur tout le fichier avant une sélection simulée avec des lots de 100, 500 puis 1 000 lignes. Les deux formes Unicode de la fixture restent distinctes. Un test montre qu'une analyse du seul premier lot manquerait un doublon de la ligne 1.
+
+Il n'y a aucune insertion ni base cible ; les sélections ne sont pas des écritures confirmées. La collation PostgreSQL, les limites de mémoire, les seuils de rejets et la reprise transactionnelle ne sont pas exercés par ce scénario. L'analyse utilise le prototype Python en mémoire et ne qualifie pas le traitement complet du produit.
+
 ## Limites de transformation
 
 ```bash
