@@ -61,6 +61,18 @@ Le scénario construit 1 205 lignes synthétiques, trois groupes de clés compos
 
 Il n'y a aucune insertion ni base cible ; les sélections ne sont pas des écritures confirmées. La collation PostgreSQL, les limites de mémoire, les seuils de rejets et la reprise transactionnelle ne sont pas exercés par ce scénario. L'analyse utilise le prototype Python en mémoire et ne qualifie pas le traitement complet du produit.
 
+## Clés globales et collation PostgreSQL C
+
+Sur l'environnement Docker expérimental, après démarrage de `postgres-target` et construction de l'image `spike01-coordination` :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-coordination /workspace/spike03_pg_collation.py
+```
+
+Le scénario recrée la fixture de 1 205 lignes et effectue l'analyse globale avant écriture. Dans deux tables synthétiques à noms aléatoires de la cible expérimentale, il compare les groupes de clés transformables à un groupement PostgreSQL sur une colonne `text COLLATE "C"`, puis insère les lignes sélectionnées avec des lots de 100, 500 et 1 000. Une autre connexion vérifie les valeurs, l'absence des 13 lignes rejetées et les deux clés Unicode distinctes. Les groupes et références attendus sont déclarés dans la fixture ; les valeurs transformées comparées en cible sont issues du prototype Python, sans oracle indépendant complet de transformation. Une tentative de réinsertion exacte est refusée par la clé primaire composite et annulée.
+
+Les deux tables sont créées avec le compte administrateur cible expérimental et supprimées en fin normale ; elles peuvent rester présentes après interruption brutale. Les `TRUNCATE` ne visent que la table synthétique créée par ce scénario. Ce test n'utilise ni une table métier existante, ni le compte d'écriture limité, ni le protocole de verrou et d'autorité de SPIKE-01. Il ne teste pas les collisions avec des données cibles préexistantes, le seuil de rejets ou la reprise transactionnelle du produit. SPIKE-03 reste non qualifié.
+
 ## Limites de transformation
 
 ```bash
