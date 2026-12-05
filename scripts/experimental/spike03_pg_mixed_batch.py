@@ -3,6 +3,7 @@
 
 import secrets
 import sys
+import threading
 import uuid
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import psycopg
 from psycopg import sql
 
 from spike01_commit_disconnect import Proxy, connect as writer_connect
+from spike01_batch_finalization import wait_blocked
 from spike01_network_recovery import internal_connect
 from spike01_sqlalchemy import expect
 from spike03_pg_collation import target_connect
@@ -47,6 +49,45 @@ def snapshot(connection, batches, lines):
     rows = connection.execute(sql.SQL("SELECT line_id, disposition, reasons FROM {} ORDER BY line_id")
                               .format(lines)).fetchall()
     return batch, rows
+
+
+def finalize_concurrently(observer, batches, lines, decisions):
+    with internal_connect() as first, internal_connect() as second:
+        first.execute("SET statement_timeout = '15s'")
+        second.execute("SET statement_timeout = '15s'")
+        first_pid = first.execute("SELECT pg_backend_pid()").fetchone()[0]
+        second_pid = second.execute("SELECT pg_backend_pid()").fetchone()[0]
+        first.execute("BEGIN")
+        expect(finalize(first, batches, lines, decisions), "FINALIZED", "La première finalisation prépare le bilan")
+        outcome = {}
+
+        def compete():
+            try:
+                second.execute("BEGIN")
+                outcome["result"] = finalize(second, batches, lines, decisions)
+                second.execute("COMMIT")
+            except Exception as exc:
+                outcome["error"] = exc
+                try:
+                    second.execute("ROLLBACK")
+                except Exception:
+                    pass
+
+        thread = threading.Thread(target=compete, daemon=True)
+        thread.start()
+        try:
+            wait_blocked(observer, second_pid, first_pid)
+            expect(snapshot(observer, batches, lines), ((False, 0), []),
+                   "Le bilan préparé reste invisible pendant l'attente")
+            first.execute("COMMIT")
+            thread.join(timeout=20)
+            if thread.is_alive() or "error" in outcome:
+                raise RuntimeError(f"finalisation concurrente non concluante : {outcome.get('error', 'délai')}")
+            expect(outcome.get("result"), "REPLAY", "La finalisation concurrente reconnaît le bilan existant")
+        finally:
+            if thread.is_alive():
+                first.execute("ROLLBACK")
+                thread.join(timeout=20)
 
 
 def main():
@@ -131,14 +172,20 @@ def main():
                                     interrupted.close()
                                 expect(snapshot(internal, batches, lines), ((False, 0), []),
                                        "La fermeture annule le bilan préparé")
-                                internal.execute("BEGIN")
-                                expect(finalize(internal, batches, lines, decisions), "FINALIZED", "La reprise finalise le bilan")
-                                internal.execute("COMMIT")
+                                finalize_concurrently(internal, batches, lines, decisions)
                                 expect(snapshot(internal, batches, lines), ((True, 1), EXPECTED),
                                        "Un seul rejet distinct, quatre dispositions et checkpoint sont persistés")
                                 internal.execute("BEGIN")
                                 expect(finalize(internal, batches, lines, decisions), "REPLAY", "La répétition ne recompte aucune ligne")
                                 internal.execute("COMMIT")
+                                incompatible = [(number, disposition, ["target_conflict"] if number == 2 else reasons)
+                                                for number, disposition, reasons in decisions]
+                                internal.execute("BEGIN")
+                                expect(finalize(internal, batches, lines, incompatible), "INCOMPATIBLE",
+                                       "Une proposition avec motifs différents est refusée sous verrou")
+                                internal.execute("COMMIT")
+                                expect(snapshot(internal, batches, lines), ((True, 1), EXPECTED),
+                                       "Bilan et compteur restent inchangés après la proposition incompatible")
                                 expect(observer.execute(sql.SQL("SELECT code, payload, value_date::text, origin FROM {} ORDER BY code")
                                                         .format(target)).fetchall(), expected_target,
                                        "La cible reste inchangée sans réinsertion")
