@@ -73,6 +73,18 @@ Le scénario recrée la fixture de 1 205 lignes et effectue l'analyse globale av
 
 Les deux tables sont créées avec le compte administrateur cible expérimental et supprimées en fin normale ; elles peuvent rester présentes après interruption brutale. Les `TRUNCATE` ne visent que la table synthétique créée par ce scénario. Ce test n'utilise ni une table métier existante, ni le compte d'écriture limité, ni le protocole de verrou et d'autorité de SPIKE-01. Il ne teste pas les collisions avec des données cibles préexistantes, le seuil de rejets ou la reprise transactionnelle du produit. SPIKE-03 reste non qualifié.
 
+## Clés préexistantes en cible
+
+Sur l'environnement Docker expérimental, après démarrage de `postgres-target` et construction de l'image `spike01-coordination` :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-coordination /workspace/spike03_pg_existing.py
+```
+
+Une table synthétique à clé composite et collation `C` est préremplie avec cinq lignes conformes et cinq divergentes. Le compte d'essai `synapsia_writer` reçoit uniquement les droits `SELECT` et `INSERT` sur cette table. Le scénario traite 1 000 lignes en lots de 100 : il attend 990 insertions, cinq constats conformes et cinq conflits `TARGET_CONFLICT`. Une connexion indépendante compare toutes les valeurs et origines ; une répétition doit produire zéro nouvelle insertion, 995 constats conformes et les cinq mêmes conflits.
+
+La table est créée par l'administrateur cible expérimental et supprimée en fin normale ; une interruption brutale peut la laisser en place. Ce scénario ne met pas en œuvre le verrou cible de SPIKE-01, le seuil de rejets, la révocation ou la reprise après transaction incertaine. Il ne teste pas d'écriture concurrente entre lecture et insertion. Les valeurs sont déterministes, mais la source et une partie de l'oracle proviennent du même générateur ; ce n'est pas une qualification du moteur ou de la fixture D03 complète. SPIKE-03 reste non qualifié.
+
 ## Limites de transformation
 
 ```bash
