@@ -85,6 +85,16 @@ Une table synthétique à clé composite et collation `C` est préremplie avec c
 
 La table est créée par l'administrateur cible expérimental et supprimée en fin normale ; une interruption brutale peut la laisser en place. Ce scénario ne met pas en œuvre le verrou cible de SPIKE-01, le seuil de rejets, la révocation ou la reprise après transaction incertaine. Il ne teste pas d'écriture concurrente entre lecture et insertion. Les valeurs sont déterministes, mais la source et une partie de l'oracle proviennent du même générateur ; ce n'est pas une qualification du moteur ou de la fixture D03 complète. SPIKE-03 reste non qualifié.
 
+## Insertion concurrente en cible
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-coordination /workspace/spike03_pg_target_race.py
+```
+
+Après une lecture constatant une clé absente, une seconde transaction insère cette clé sans encore valider. Une connexion indépendante doit observer le blocage de l'insertion du worker via `pg_blocking_pids`. Si la seconde transaction valide une valeur conforme ou divergente, le worker utilise `ON CONFLICT DO NOTHING`, relit la ligne et rapporte respectivement `PRESENT_CONFORME` ou `TARGET_CONFLICT`. Si elle annule, le worker insère la ligne. L'observateur vérifie chaque fois la valeur et l'origine de l'unique ligne.
+
+L'expérience utilise explicitement `READ COMMITTED` : la relecture après conflit est une nouvelle instruction et dispose d'un nouvel instantané. Le scénario est distinct du candidat précédent `spike03_pg_existing.py`, qui ne gère pas encore cette course. Il ne démontre ni stabilité en présence de modifications ou suppressions ultérieures, ni verrou métier, preuve d'attribution après commit incertain ou gestion de reprise. La table cible synthétique est créée par l'administrateur puis supprimée en fin normale ; le worker utilise le rôle expérimental limité à `SELECT` et `INSERT`. Une interruption brutale peut laisser la table. SPIKE-03 reste non qualifié.
+
 ## Limites de transformation
 
 ```bash
