@@ -143,6 +143,18 @@ Deux cas synthétiques distinguent un commit cible confirmé au worker et une r�
 
 La garde, le retard du contrôle et l'état interne sont des modèles pilotés par le test ; ils ne démontrent ni autorisation complète, ni panne pendant l'enregistrement de l'arrêt, ni seuil du moteur réel. Les tables synthétiques sont supprimées en fin normale et peuvent rester après interruption brutale. SPIKE-03 reste non qualifié.
 
+## Interruption du bilan de dépassement après commit
+
+Sur l'environnement Docker expérimental, avec les deux bases PostgreSQL démarrées :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-coordination /workspace/spike03_pg_threshold_stop_loss.py
+```
+
+Après une confirmation de commit cible perdue et une divergence constatée tardivement, le scénario prépare dans la base interne l'arrêt, le compteur de deux rejets, le checkpoint et la disposition à attribution incertaine. Il coupe le canal interne avant envoi du commit dans un cas et intercepte la réponse COMMIT dans l'autre. Une nouvelle transaction relit l'état après obtention du verrou de ligne : elle finalise le bilan absent ou reconnaît le bilan déjà validé. La garde expérimentale refuse le lot suivant avant et après résolution ; une autre connexion vérifie les lignes cibles et l'absence de la ligne du lot suivant.
+
+Le statut `pending_resolution` et la garde sont des modèles synthétiques préalablement enregistrés : l'expérience ne démontre pas qu'ils sont imposés par l'API ou le protocole d'autorité du produit. Le contrôle de divergence est volontairement retardé pour simuler un dépassement établi après commit ; il ne remplace pas les contrôles normaux avant commit. Les deux bases ne participent pas à une transaction commune. Le proxy provoque des coupures de canal, pas une panne d'alimentation ; les tables synthétiques sont supprimées en fin normale et peuvent rester après interruption brutale. SPIKE-03 reste non qualifié.
+
 ## Limites de transformation
 
 ```bash
