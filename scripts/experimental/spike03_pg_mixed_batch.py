@@ -58,7 +58,7 @@ def finalize_concurrently(observer, batches, lines, decisions):
         first_pid = first.execute("SELECT pg_backend_pid()").fetchone()[0]
         second_pid = second.execute("SELECT pg_backend_pid()").fetchone()[0]
         first.execute("BEGIN")
-        expect(finalize(first, batches, lines, decisions), "FINALIZED", "La première finalisation prépare le bilan")
+        expect(finalize(first, batches, lines, decisions), "REPLAY", "La première répétition verrouille le bilan existant")
         outcome = {}
 
         def compete():
@@ -77,17 +77,50 @@ def finalize_concurrently(observer, batches, lines, decisions):
         thread.start()
         try:
             wait_blocked(observer, second_pid, first_pid)
-            expect(snapshot(observer, batches, lines), ((False, 0), []),
-                   "Le bilan préparé reste invisible pendant l'attente")
+            expect(snapshot(observer, batches, lines), ((True, 1), decisions),
+                   "Le bilan durable reste inchangé pendant l'attente")
             first.execute("COMMIT")
             thread.join(timeout=20)
             if thread.is_alive() or "error" in outcome:
                 raise RuntimeError(f"finalisation concurrente non concluante : {outcome.get('error', 'délai')}")
-            expect(outcome.get("result"), "REPLAY", "La finalisation concurrente reconnaît le bilan existant")
+            expect(outcome.get("result"), "REPLAY", "La répétition concurrente reconnaît le bilan existant")
         finally:
             if thread.is_alive():
                 first.execute("ROLLBACK")
                 thread.join(timeout=20)
+
+
+def finalize_with_lost_response(observer, batches, lines, decisions):
+    password = Path("/run/secrets/internal_db_password").read_text(encoding="utf-8").strip()
+    proxy = Proxy(host="postgres-internal")
+    client = None
+    try:
+        client = psycopg.connect(host="127.0.0.1", port=proxy.port, dbname="synapsia_internal",
+                                 user="synapsia_admin", password=password, sslmode="disable", connect_timeout=10,
+                                 autocommit=True, cursor_factory=psycopg.ClientCursor)
+        client.execute("BEGIN")
+        expect(finalize(client, batches, lines, decisions), "FINALIZED", "La finalisation interne prépare le bilan")
+        expect(snapshot(observer, batches, lines), ((False, 0), []), "Le bilan non validé reste invisible")
+        proxy.intercept_commit.set()
+        try:
+            client.execute("COMMIT")
+        except psycopg.Error:
+            print("OK La confirmation du commit interne n'est pas reçue", flush=True)
+        else:
+            raise RuntimeError("confirmation de commit interne inattendue")
+        expect(proxy.commit_response_seen.wait(timeout=10), True, "La réponse COMMIT interne est interceptée")
+        client.close()
+        with internal_connect() as retry:
+            retry.execute("SET statement_timeout = '15s'")
+            expect(snapshot(retry, batches, lines), ((True, 1), decisions),
+                   "Une nouvelle connexion relit le bilan durable avant répétition")
+            retry.execute("BEGIN")
+            expect(finalize(retry, batches, lines, decisions), "REPLAY", "La reprise reconnaît le bilan sans recompter")
+            retry.execute("COMMIT")
+    finally:
+        if client is not None:
+            client.close()
+        proxy.close()
 
 
 def main():
@@ -172,6 +205,7 @@ def main():
                                     interrupted.close()
                                 expect(snapshot(internal, batches, lines), ((False, 0), []),
                                        "La fermeture annule le bilan préparé")
+                                finalize_with_lost_response(internal, batches, lines, decisions)
                                 finalize_concurrently(internal, batches, lines, decisions)
                                 expect(snapshot(internal, batches, lines), ((True, 1), EXPECTED),
                                        "Un seul rejet distinct, quatre dispositions et checkpoint sont persistés")
