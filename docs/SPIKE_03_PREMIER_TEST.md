@@ -131,6 +131,18 @@ Le scénario confirme d'abord un lot cible, puis provoque une perte de confirmat
 
 Le résultat du commit perdu est résolu comme présence conforme à attribution incertaine ; il ne devient pas une insertion confirmée. Le second motif du rejet mixte est synthétique. Le compteur, l'arrêt et la garde sont des modèles pilotés par le scénario, sans API, autorité complète ou transaction distribuée entre les deux bases. Le scénario ne traite pas de panne pendant l'enregistrement de l'arrêt ni d'un dépassement établi après commit. Les tables synthétiques sont supprimées en fin normale et peuvent rester après interruption brutale. SPIKE-03 reste non qualifié.
 
+## Dépassement constaté après commit cible
+
+Sur l'environnement Docker expérimental, avec les deux bases PostgreSQL démarrées :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-coordination /workspace/spike03_pg_postcommit_threshold.py
+```
+
+Deux cas synthétiques distinguent un commit cible confirmé au worker et une réponse COMMIT interceptée. Un contrôle de divergence est **volontairement retardé après le commit** pour simuler un dépassement établi tardivement ; cela ne définit pas la conduite normale des contrôles avant commit. Le cumul de rejets distincts passe de 1 à 2 pour un seuil de 1, l'arrêt est enregistré et le lot suivant est refusé. Les écritures déjà validées et la ligne divergente sont vérifiées par une autre connexion ; une répétition ne recompte pas le rejet. La disposition est `inserted_confirmed` avec confirmation et `present_conforme_origine_incertaine` après réponse perdue.
+
+La garde, le retard du contrôle et l'état interne sont des modèles pilotés par le test ; ils ne démontrent ni autorisation complète, ni panne pendant l'enregistrement de l'arrêt, ni seuil du moteur réel. Les tables synthétiques sont supprimées en fin normale et peuvent rester après interruption brutale. SPIKE-03 reste non qualifié.
+
 ## Limites de transformation
 
 ```bash
