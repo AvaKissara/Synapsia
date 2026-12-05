@@ -95,6 +95,18 @@ Après une lecture constatant une clé absente, une seconde transaction insère 
 
 L'expérience utilise explicitement `READ COMMITTED` : la relecture après conflit est une nouvelle instruction et dispose d'un nouvel instantané. Le scénario est distinct du candidat précédent `spike03_pg_existing.py`, qui ne gère pas encore cette course. Il ne démontre ni stabilité en présence de modifications ou suppressions ultérieures, ni verrou métier, preuve d'attribution après commit incertain ou gestion de reprise. La table cible synthétique est créée par l'administrateur puis supprimée en fin normale ; le worker utilise le rôle expérimental limité à `SELECT` et `INSERT`. Une interruption brutale peut laisser la table. SPIKE-03 reste non qualifié.
 
+## Course cible et confirmation de commit perdue
+
+Sur l'environnement Docker expérimental, avec `postgres-internal` et `postgres-target` démarrés :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-coordination /workspace/spike03_pg_race_commit_loss.py
+```
+
+Une intention synthétique est enregistrée dans la base interne. Le worker prend un verrou cible expérimental et constate une clé absente ; une autre transaction insère cette clé et le blocage de l'insertion du worker doit être observé. Dans un cas, l'autre transaction valide une valeur conforme ; dans l'autre, elle annule et le worker insère. Un proxy intercepte ensuite la réponse COMMIT de la transaction du worker. La reprise acquiert le verrou et constate la ligne conforme, sans réinsertion, puis enregistre une disposition `present_conforme_origine_incertaine`. Une connexion indépendante vérifie l'unique ligne et son origine synthétique.
+
+Le résultat provisoire de l'instruction est vérifié par le test, mais n'est pas conservé comme preuve de commit pour la reprise. La colonne d'origine sert uniquement à l'observation indépendante et ne détermine pas la disposition. L'acteur externe ne participe pas au verrou expérimental. Ce scénario ne teste ni une valeur concurrente divergente avec commit incertain, ni l'autorité complète de SPIKE-01, ni la persistance du produit ; les deux tables synthétiques sont supprimées en fin normale et peuvent rester après interruption brutale. SPIKE-03 reste non qualifié.
+
 ## Limites de transformation
 
 ```bash
