@@ -123,6 +123,64 @@ def finalize_with_lost_response(observer, batches, lines, decisions):
         proxy.close()
 
 
+def finalize_before_commit(decisions):
+    # Separate internal batch: retain the original one for the lost-response scenario.
+    suffix = uuid.uuid4().hex
+    batches = sql.Identifier("spike03_precommit_batch_" + suffix)
+    lines = sql.Identifier("spike03_precommit_lines_" + suffix)
+    password = Path("/run/secrets/internal_db_password").read_text(encoding="utf-8").strip()
+    with internal_connect() as observer:
+        observer.execute(sql.SQL("CREATE TABLE {} (id integer PRIMARY KEY, checkpoint boolean NOT NULL, "
+                                 "rejects integer NOT NULL)").format(batches))
+        try:
+            observer.execute(sql.SQL("CREATE TABLE {} (line_id integer PRIMARY KEY, disposition text NOT NULL, "
+                                     "reasons text[] NOT NULL)").format(lines))
+            try:
+                observer.execute(sql.SQL("INSERT INTO {} VALUES (1, false, 0)").format(batches))
+                proxy = Proxy(host="postgres-internal")
+                client = None
+                try:
+                    client = psycopg.connect(host="127.0.0.1", port=proxy.port, dbname="synapsia_internal",
+                                             user="synapsia_admin", password=password, sslmode="disable", connect_timeout=10,
+                                             autocommit=True, cursor_factory=psycopg.ClientCursor)
+                    client.execute("BEGIN")
+                    expect(finalize(client, batches, lines, decisions), "FINALIZED", "Le bilan du cas avant commit est préparé")
+                    expect(snapshot(observer, batches, lines), ((False, 0), []), "Ce bilan non validé est invisible")
+                    proxy.close()
+                    print("OK Canal interne fermé avant l'envoi du commit", flush=True)
+                    try:
+                        client.execute("COMMIT")
+                    except psycopg.Error:
+                        print("OK Aucune confirmation du commit interne n'est reçue", flush=True)
+                    else:
+                        raise RuntimeError("confirmation de commit avant coupure inattendue")
+                    client.close()
+                    with internal_connect() as retry:
+                        retry.execute("SET statement_timeout = '15s'")
+                        retry.execute("BEGIN")
+                        # Acquiring this row lock ensures the abandoned transaction has ended.
+                        retry.execute(sql.SQL("SELECT id FROM {} WHERE id = 1 FOR UPDATE").format(batches)).fetchone()
+                        expect(snapshot(retry, batches, lines), ((False, 0), []),
+                               "La reprise constate l'absence du bilan avant finalisation")
+                        expect(finalize(retry, batches, lines, decisions), "FINALIZED", "La reprise finalise le bilan une fois")
+                        retry.execute("COMMIT")
+                    expect(snapshot(observer, batches, lines), ((True, 1), decisions),
+                           "Quatre dispositions et un seul rejet sont persistés")
+                    with internal_connect() as repeat:
+                        repeat.execute("BEGIN")
+                        expect(finalize(repeat, batches, lines, decisions), "REPLAY", "Une répétition ne recompte aucun rejet")
+                        repeat.execute("COMMIT")
+                    expect(snapshot(observer, batches, lines), ((True, 1), decisions), "Le bilan répété reste inchangé")
+                finally:
+                    if client is not None:
+                        client.close()
+                    proxy.close()
+            finally:
+                observer.execute(sql.SQL("DROP TABLE {}").format(lines))
+        finally:
+            observer.execute(sql.SQL("DROP TABLE {}").format(batches))
+
+
 def main():
     suffix = uuid.uuid4().hex
     target = sql.Identifier("spike03_mixed_target_" + suffix)
@@ -205,6 +263,7 @@ def main():
                                     interrupted.close()
                                 expect(snapshot(internal, batches, lines), ((False, 0), []),
                                        "La fermeture annule le bilan préparé")
+                                finalize_before_commit(decisions)
                                 finalize_with_lost_response(internal, batches, lines, decisions)
                                 finalize_concurrently(internal, batches, lines, decisions)
                                 expect(snapshot(internal, batches, lines), ((True, 1), EXPECTED),
