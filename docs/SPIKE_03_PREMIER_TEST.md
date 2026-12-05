@@ -107,6 +107,18 @@ Une intention synthétique est enregistrée dans la base interne. Le worker pren
 
 Le résultat provisoire de l'instruction est vérifié par le test, mais n'est pas conservé comme preuve de commit pour la reprise. La colonne d'origine sert uniquement à l'observation indépendante et ne détermine pas la disposition. L'acteur externe ne participe pas au verrou expérimental. Ce scénario ne teste ni l'autorité complète de SPIKE-01, ni la persistance du produit ; les deux tables synthétiques sont supprimées en fin normale et peuvent rester après interruption brutale. SPIKE-03 reste non qualifié.
 
+## Lot mixte et commit cible incertain
+
+Sur l'environnement Docker expérimental, avec les deux bases PostgreSQL démarrées :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-coordination /workspace/spike03_pg_mixed_batch.py
+```
+
+Le scénario prépare quatre lignes : une cible préexistante conforme, une divergente et deux absentes. Le worker obtient un verrou cible expérimental ; la confirmation du commit de son lot est interceptée. La reprise relit les quatre lignes sous verrou, classe les trois lignes conformes avec attribution incertaine et la divergente comme rejet, puis finalise dispositions, compteur et checkpoint dans une transaction interne. Elle teste aussi une fermeture avant commit interne et une répétition de finalisation. La ligne divergente porte deux motifs synthétiques, mais ne compte qu'une fois dans le compteur de rejets.
+
+Le second motif `fixture_rule` est une observation synthétique fixée pour tester le comptage, pas une validation métier implémentée. L'origine enregistrée dans la cible ne sert qu'à la vérification indépendante et ne détermine pas les dispositions de reprise. Le scénario ne reprend pas la course d'insertion précédente, ne qualifie pas l'autorité complète de SPIKE-01 ni un seuil de rejets, et n'établit pas l'origine des insertions après perte de confirmation. Les tables synthétiques sont supprimées en fin normale ; une interruption brutale peut les laisser présentes. SPIKE-03 reste non qualifié.
+
 ## Limites de transformation
 
 ```bash
