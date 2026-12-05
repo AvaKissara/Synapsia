@@ -41,8 +41,10 @@ def scenario(internal, intent, admin, observer, target, password, lock_key, mode
             expect(writer.execute(sql.SQL("SELECT count(*) FROM {} WHERE region = %s AND code = %s").format(target),
                                   SOURCE[:2]).fetchone()[0], 0, "Le worker constate d'abord la clé absente")
             actor.execute("BEGIN")
+            actor_payload = "Autre-valeur" if mode == "concurrent divergent" else SOURCE[2]
             actor.execute(sql.SQL("INSERT INTO {} (region, code, payload, value_date, origin) "
-                                  "VALUES (%s, %s, %s, %s, 'concurrent')").format(target), SOURCE)
+                                  "VALUES (%s, %s, %s, %s, 'concurrent')").format(target),
+                          (SOURCE[0], SOURCE[1], actor_payload, SOURCE[3]))
             expect(observer.execute(sql.SQL("SELECT count(*) FROM {}").format(target)).fetchone()[0], 0,
                    "La ligne concurrente non validée reste invisible")
             outcome = {}
@@ -57,11 +59,13 @@ def scenario(internal, intent, admin, observer, target, password, lock_key, mode
             thread.start()
             try:
                 wait_blocked(observer, actor_pid, worker_pid)
-                actor.execute("COMMIT" if mode == "concurrent conforme" else "ROLLBACK")
+                actor.execute("ROLLBACK" if mode == "concurrent annulé" else "COMMIT")
                 thread.join(timeout=20)
                 if thread.is_alive() or "error" in outcome:
                     raise RuntimeError(f"tentative non concluante : {outcome.get('error', 'délai')}")
-                expect(outcome.get("value"), "PRESENT_CONFORME" if mode == "concurrent conforme" else "INSERTED",
+                expected_result = {"concurrent conforme": "PRESENT_CONFORME", "concurrent divergent": "TARGET_CONFLICT",
+                                   "concurrent annulé": "INSERTED"}[mode]
+                expect(outcome.get("value"), expected_result,
                        "Résultat provisoire de l'instruction conforme au sort concurrent")
             finally:
                 if thread.is_alive():
@@ -86,20 +90,26 @@ def scenario(internal, intent, admin, observer, target, password, lock_key, mode
                 target_row = recovery.execute(sql.SQL("SELECT payload, value_date::text FROM {} "
                                                        "WHERE region = %s AND code = %s").format(target),
                                               SOURCE[:2]).fetchone()
-                expect(target_row, SOURCE[2:], "La reprise constate une ligne présente et conforme")
-                disposition = "present_conforme_origine_incertaine"
+                divergent = mode == "concurrent divergent"
+                expected_payload = "Autre-valeur" if divergent else SOURCE[2]
+                expect(target_row, (expected_payload, SOURCE[3]),
+                       "La reprise constate la ligne divergente" if divergent else "La reprise constate une ligne présente et conforme")
+                disposition = "rejet_divergence" if divergent else "present_conforme_origine_incertaine"
                 updated = internal.execute(sql.SQL("UPDATE {} SET disposition = %s, checkpoint = true "
                                                    "WHERE id = 1 AND checkpoint IS NULL RETURNING disposition, checkpoint")
                                            .format(intent), (disposition,)).fetchone()
-                expect(updated, (disposition, True), "La résolution est enregistrée avec attribution incertaine")
+                expect(updated, (disposition, True),
+                       "La résolution est enregistrée comme rejet pour divergence" if divergent
+                       else "La résolution est enregistrée avec attribution incertaine")
                 expect(internal.execute(sql.SQL("UPDATE {} SET disposition = %s WHERE id = 1 AND checkpoint IS NULL "
                                                 "RETURNING id").format(intent), (disposition,)).fetchone(), None,
                        "Une répétition ne réapplique pas la disposition")
-                expected_origin = "concurrent" if mode == "concurrent conforme" else "worker"
+                expected_origin = "worker" if mode == "concurrent annulé" else "concurrent"
                 actual = observer.execute(sql.SQL("SELECT region, code, payload, value_date::text, origin FROM {}")
                                           .format(target)).fetchall()
-                expect(actual, [(SOURCE[0], SOURCE[1], SOURCE[2], SOURCE[3], expected_origin)],
-                       "Une seule ligne conforme reste visible sans réinsertion")
+                expect(actual, [(SOURCE[0], SOURCE[1], expected_payload, SOURCE[3], expected_origin)],
+                       "La ligne concurrente divergente reste inchangée sans insertion du worker" if divergent
+                       else "Une seule ligne conforme reste visible sans réinsertion")
             finally:
                 recovery.execute("SELECT pg_advisory_unlock(%s)", (lock_key,))
     finally:
@@ -123,7 +133,7 @@ def main():
                                   'PRIMARY KEY (region, code))').format(target))
             try:
                 admin.execute(sql.SQL("GRANT SELECT, INSERT ON {} TO synapsia_writer").format(target))
-                for mode in ("concurrent conforme", "concurrent annulé"):
+                for mode in ("concurrent conforme", "concurrent annulé", "concurrent divergent"):
                     scenario(internal, intent, admin, observer, target, password, lock_key, mode)
             finally:
                 admin.execute(sql.SQL("DROP TABLE {}").format(target))
