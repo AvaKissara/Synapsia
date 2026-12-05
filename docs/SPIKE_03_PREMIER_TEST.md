@@ -119,6 +119,18 @@ Le scénario prépare quatre lignes : une cible préexistante conforme, une dive
 
 Le second motif `fixture_rule` est une observation synthétique fixée pour tester le comptage, pas une validation métier implémentée. L'origine enregistrée dans la cible ne sert qu'à la vérification indépendante et ne détermine pas les dispositions de reprise. Le scénario ne reprend pas la course d'insertion précédente, ne qualifie pas l'autorité complète de SPIKE-01 ni un seuil de rejets, et n'établit pas l'origine des insertions après perte de confirmation. Les tables synthétiques sont supprimées en fin normale ; une interruption brutale peut les laisser présentes. SPIKE-03 reste non qualifié.
 
+## Lot mixte résolu et seuil de rejets
+
+Sur l'environnement Docker expérimental, avec les deux bases PostgreSQL démarrées :
+
+```bash
+docker compose --profile tools run --rm --no-deps spike01-coordination /workspace/spike03_pg_mixed_threshold.py
+```
+
+Le scénario confirme d'abord un lot cible, puis provoque une perte de confirmation sur un lot mixte. Une reprise sous verrou résout ce lot et finalise un rejet distinct, ce qui atteint sans dépasser le seuil expérimental de 1. Le lot suivant rencontre une nouvelle divergence et prépare une insertion ; la répétition de rejets est dédupliquée, le cumul atteint 2 et la transaction cible du lot déclencheur est annulée avant commit. Le cumul et l'arrêt sont enregistrés, une garde refuse le lot suivant et une connexion indépendante vérifie la conservation du lot confirmé ainsi que l'absence de l'insertion annulée.
+
+Le résultat du commit perdu est résolu comme présence conforme à attribution incertaine ; il ne devient pas une insertion confirmée. Le second motif du rejet mixte est synthétique. Le compteur, l'arrêt et la garde sont des modèles pilotés par le scénario, sans API, autorité complète ou transaction distribuée entre les deux bases. Le scénario ne traite pas de panne pendant l'enregistrement de l'arrêt ni d'un dépassement établi après commit. Les tables synthétiques sont supprimées en fin normale et peuvent rester après interruption brutale. SPIKE-03 reste non qualifié.
+
 ## Limites de transformation
 
 ```bash
