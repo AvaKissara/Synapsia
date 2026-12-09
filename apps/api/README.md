@@ -72,4 +72,18 @@ Une extension expérimentale prépare des réservations directement sur l'outbox
 
 Un cas supplémentaire préparé intercepte la confirmation d'un relais en processus distinct, confirme sa fin, puis remet en attente l'événement réel de l'admission et le réserve en génération 2. Il vérifie le refus de l'ancienne génération et la déduplication des deux livraisons. Cette extension reste à compiler et exécuter ; la remise en attente est orchestrée par le test, pas par un service de récupération du produit.
 
-Cette expérience ne met pas encore en œuvre un `BackgroundService`, le protocole de fencing cible ou la reprise produit. Les versions transitives et les images ne sont pas verrouillées ; cette extension reste à compiler et exécuter. Son succès éventuel ne qualifie pas le Walking Skeleton complet.
+Ce parcours n'utilise pas encore le `BackgroundService` préparé ci-dessous, le protocole de fencing cible ou la reprise produit. Les versions transitives et les images ne sont pas verrouillées ; cette extension reste à compiler et exécuter. Son succès éventuel ne qualifie pas le Walking Skeleton complet.
+
+## Relais hébergé expérimental
+
+Un `BackgroundService` expérimental est désormais préparé, désactivé par défaut. Il crée des scopes distincts pour la lecture, la réservation et la confirmation ; il utilise un canal RabbitMQ dédié avec confirmations et publication `mandatory`. Il sélectionne seulement les événements `admission.accepted` et publie vers une file configurée sur l'exchange par défaut. Toute publication échouée ou incertaine laisse la réservation `in_flight` ; aucune suspicion ou durée ne déclenche de transfert automatique. Les exceptions sont journalisées par type seulement. Il n'est pas destiné à des données réelles : reprise, topologie, sécurité, migration et arrêt pendant publication restent à qualifier.
+
+L'activation explicite utilise la configuration `ExperimentalRelay:Enabled`, `ExperimentalRelay:Postgres`, `ExperimentalRelay:Broker` et `ExperimentalRelay:Queue` ; les secrets doivent provenir d'une source locale protégée, jamais du dépôt ni de la ligne de commande. Aucun paramètre n'est fourni par défaut. Ne pas activer ce service avant qualification.
+
+Un essai séparé initialise des conteneurs temporaires, admet un événement, démarre le même service hébergé, observe la confirmation et la file, puis demande l'arrêt :
+
+```bash
+dotnet run --project tests/dotnet/integration/HostedOutboxProbe/HostedOutboxProbe.csproj
+```
+
+Cet essai est préparé mais pas encore compilé ni exécuté. Il ne prouve pas l'absence de doublons après panne, le traitement des retours sans route, la reprise des réservations abandonnées ou le fencing cible. Images par tag et dépendances transitives restent à verrouiller.

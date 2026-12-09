@@ -7,5 +7,6 @@
   <ItemGroup>
     <ProjectReference Include="../Synapsia.Application/Synapsia.Application.csproj" />
     <ProjectReference Include="../Synapsia.Infrastructure/Synapsia.Infrastructure.csproj" />
+    <PackageReference Include="RabbitMQ.Client" Version="7.2.2" />
   </ItemGroup>
 </Project>
