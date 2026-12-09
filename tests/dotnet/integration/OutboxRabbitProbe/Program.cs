@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Diagnostics;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
 using Synapsia.Infrastructure.Admission;
@@ -184,9 +185,40 @@ try
     {
         var before = await recovery.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.recovery_work WHERE state = 'claimed' AND generation = 1 AND owner = 'worker'").SingleAsync(timeout.Token);
         Check(before == 1, "Le travail pris en charge reste enregistré après la fin du worker");
-        var taken = await recovery.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.recovery_work SET state = 'recovering', generation = 2, owner = 'recovery' WHERE event_id = {recoveryId} AND state = 'claimed' AND generation = 1 AND owner = 'worker'", timeout.Token);
-        var repeated = await recovery.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.recovery_work SET state = 'recovering', generation = 2, owner = 'recovery' WHERE event_id = {recoveryId} AND state = 'claimed' AND generation = 1 AND owner = 'worker'", timeout.Token);
-        Check(taken == 1 && repeated == 0, "Le travail est repris une fois avec une nouvelle génération");
+    }
+    Console.WriteLine("CAS — Deux récupérations concurrentes après fin confirmée du worker");
+    await using (var first = Db())
+    await using (var second = Db())
+    await using (var control = new NpgsqlConnection(postgres.GetConnectionString()))
+    {
+        await first.Database.OpenConnectionAsync(timeout.Token);
+        await second.Database.OpenConnectionAsync(timeout.Token);
+        await control.OpenAsync(timeout.Token);
+        var firstPid = ((NpgsqlConnection)first.Database.GetDbConnection()).ProcessID;
+        var secondPid = ((NpgsqlConnection)second.Database.GetDbConnection()).ProcessID;
+        await using var firstTransaction = await first.Database.BeginTransactionAsync(timeout.Token);
+        var taken = await first.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.recovery_work SET state = 'recovering', generation = 2, owner = 'recovery' WHERE event_id = {recoveryId} AND state = 'claimed' AND generation = 1 AND owner = 'worker'", timeout.Token);
+        Check(taken == 1, "Le premier récupérateur prépare la reprise sans commit");
+        var concurrent = second.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.recovery_work SET state = 'recovering', generation = 2, owner = 'recovery' WHERE event_id = {recoveryId} AND state = 'claimed' AND generation = 1 AND owner = 'worker'", timeout.Token);
+        while (true)
+        {
+            timeout.Token.ThrowIfCancellationRequested();
+            if (concurrent.IsCompleted) throw new InvalidOperationException("La récupération concurrente n'a pas attendu le verrou");
+            await using var query = new NpgsqlCommand("SELECT @blocker = ANY(pg_blocking_pids(@blocked))", control);
+            query.Parameters.AddWithValue("blocker", firstPid);
+            query.Parameters.AddWithValue("blocked", secondPid);
+            if ((bool)(await query.ExecuteScalarAsync(timeout.Token))!) break;
+            await Task.Delay(50, timeout.Token);
+        }
+        Check(true, "La seconde récupération attend le verrou de la première");
+        await using (var observer = Db())
+        {
+            var visible = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.recovery_work WHERE state = 'claimed' AND generation = 1 AND owner = 'worker'").SingleAsync(timeout.Token);
+            Check(visible == 1, "La reprise non validée reste invisible");
+        }
+        await firstTransaction.CommitAsync(timeout.Token);
+        var repeated = await concurrent.WaitAsync(timeout.Token);
+        Check(repeated == 0, "La seconde récupération ne reprend pas le même travail");
     }
     await using (var observer = Db())
     {
@@ -194,7 +226,7 @@ try
         var work = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.recovery_work WHERE state = 'recovering' AND generation = 2 AND owner = 'recovery'").SingleAsync(timeout.Token);
         Check(inbox == 1 && work == 1, "Une seule entrée inbox et une seule reprise sont persistées");
     }
-    Console.WriteLine("Récupération synthétique ; autorité cible, concurrence et protocole complet non qualifiés.");
+    Console.WriteLine("Récupération concurrente synthétique ; autorité cible et protocole complet non qualifiés.");
     return 0;
 }
 catch (Exception error)
