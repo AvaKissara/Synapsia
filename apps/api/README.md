@@ -26,3 +26,9 @@ dotnet run --project tests/dotnet/integration/AdmissionPostgresProbe/AdmissionPo
 ```
 
 L'essai vérifie l'admission, les lectures indépendantes, une répétition, un conflit, un refus et un rollback déclenché par une erreur SQL. Deux cas de concurrence utilisent une barrière d'essai et `pg_blocking_pids` pour vérifier que la seconde transaction attend la première, puis testent son commit ou son annulation avant commit. Il ne teste pas les migrations, la perte de confirmation du commit, les droits ou l'API. Son succès ne qualifie pas le protocole complet ; la version de l'image par tag et les dépendances transitives ne sont pas verrouillées par digest.
+
+### Préparation du test de commit incertain
+
+Le proxy Python de `scripts/experimental/spike01_commit_disconnect.py` a servi à l'expérience `spike02_admission_commit_loss.py`. Il écoute sur la boucle locale, utilise une seule connexion, suppose TLS désactivé et découpe les réponses PostgreSQL pour intercepter `CommandComplete(COMMIT)`. Il n'a pas encore été raccordé à Npgsql ou à Testcontainers. La désactivation de TLS ne s'applique qu'à cette expérience locale isolée, pas aux connexions du produit.
+
+Le futur test doit utiliser le service .NET effectif, conserver une clé de demande stable et observer la base via une connexion indépendante. Il doit prouver la coupure avant envoi du commit ou l'interception effective de la réponse, constater l'absence de confirmation côté client, relire l'état durable et répéter la demande. Les deux branches doivent vérifier une seule exécution cohérente, l'approbation, le créneau, l'audit et un événement outbox. Les coupures, les attentes et le nettoyage doivent être bornés. Ces scénarios ne sont pas encore implémentés ni testés sur le socle .NET.
