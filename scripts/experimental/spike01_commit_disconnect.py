@@ -15,8 +15,9 @@ from spike01_sqlalchemy import LOCK_KEY, expect
 
 
 class Proxy:
-    def __init__(self, host="postgres-target"):
+    def __init__(self, host="postgres-target", host_port=5432):
         self.host = host
+        self.host_port = host_port
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(1)
@@ -32,7 +33,7 @@ class Proxy:
     def _serve(self):
         try:
             client, _ = self.listener.accept()
-            server = socket.create_connection((self.host, 5432), timeout=10)
+            server = socket.create_connection((self.host, self.host_port), timeout=10)
             server.settimeout(None)
             with self.guard:
                 if self.closed.is_set():
