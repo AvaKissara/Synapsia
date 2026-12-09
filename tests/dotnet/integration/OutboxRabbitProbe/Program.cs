@@ -23,12 +23,15 @@ try
     AdmissionContext Db() => new(options);
     var routed = Guid.NewGuid();
     var unrouted = Guid.NewGuid();
+    var uncertain = Guid.NewGuid();
+    var uncertainExecution = Guid.NewGuid();
     await using (var setup = Db())
     {
         Check(await setup.Database.EnsureCreatedAsync(timeout.Token), "Schéma synthétique créé");
         setup.Outbox.AddRange(
             new OutboxEvent { Id = routed, ExecutionId = Guid.NewGuid(), EventType = "admission.accepted", Status = "pending" },
-            new OutboxEvent { Id = unrouted, ExecutionId = Guid.NewGuid(), EventType = "admission.accepted", Status = "pending" });
+            new OutboxEvent { Id = unrouted, ExecutionId = Guid.NewGuid(), EventType = "admission.accepted", Status = "pending" },
+            new OutboxEvent { Id = uncertain, ExecutionId = uncertainExecution, EventType = "admission.accepted", Status = "pending" });
         await setup.SaveChangesAsync(timeout.Token);
     }
 
@@ -76,7 +79,56 @@ try
     }
     Check(await channel.BasicGetAsync(queueName, autoAck: false, cancellationToken: timeout.Token) is null,
         "Aucun message supplémentaire dans la file attendue");
-    Console.WriteLine("Publication expérimentale séquentielle ; reprise, concurrence et topologie produit non qualifiées.");
+
+    Console.WriteLine("CAS — Confirmation perdue et republication");
+    var broker = new Uri(rabbit.GetConnectionString());
+    await using (var proxy = new ConfirmProxy(broker.Host, broker.Port))
+    {
+        var proxiedUri = new UriBuilder(broker) { Host = "127.0.0.1", Port = proxy.Port }.Uri;
+        var proxiedFactory = new ConnectionFactory { Uri = proxiedUri, AutomaticRecoveryEnabled = false };
+        await using var lostConnection = await proxiedFactory.CreateConnectionAsync(timeout.Token);
+        await using var lostChannel = await lostConnection.CreateChannelAsync(channelOptions, timeout.Token);
+        var body = JsonSerializer.SerializeToUtf8Bytes(new { eventId = uncertain, executionId = uncertainExecution });
+        var props = new BasicProperties { MessageId = uncertain.ToString(), ContentType = "application/json", Persistent = true };
+        var failed = false;
+        try { await lostChannel.BasicPublishAsync("", queueName, true, props, body, timeout.Token); }
+        catch (Exception error) when (!timeout.IsCancellationRequested && error is RabbitMQClientException or IOException or OperationCanceledException) { failed = true; }
+        Check(failed, "Le premier relais ne reçoit aucune confirmation");
+        await proxy.Intercepted.WaitAsync(timeout.Token);
+        Check(true, "La confirmation du broker a été interceptée");
+    }
+    await using (var observer = Db())
+        Check((await observer.Outbox.AsNoTracking().SingleAsync(x => x.Id == uncertain, timeout.Token)).Status == "pending", "L'événement reste en attente");
+    await Publish(uncertain, queueName);
+    await using (var setup = Db())
+        await setup.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE synapsia_admission_experiment.probe_inbox (event_id uuid PRIMARY KEY);
+            CREATE TABLE synapsia_admission_experiment.probe_work (event_id uuid PRIMARY KEY REFERENCES synapsia_admission_experiment.probe_inbox(event_id));
+            """, timeout.Token);
+    for (var i = 0; i < 2; i++)
+    {
+        var delivery = await channel.BasicGetAsync(queueName, autoAck: false, cancellationToken: timeout.Token);
+        Check(delivery is not null && delivery.BasicProperties.MessageId == uncertain.ToString(), "La livraison conserve l'identifiant stable");
+        using (var payload = JsonDocument.Parse(delivery!.Body))
+            Check(payload.RootElement.GetProperty("eventId").GetGuid() == uncertain && payload.RootElement.GetProperty("executionId").GetGuid() == uncertainExecution,
+                "Le contenu de la livraison est conforme");
+        await using var consumer = Db();
+        await using var transaction = await consumer.Database.BeginTransactionAsync(timeout.Token);
+        var inserted = await consumer.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO synapsia_admission_experiment.probe_inbox (event_id) VALUES ({uncertain}) ON CONFLICT DO NOTHING", timeout.Token);
+        if (inserted == 1)
+            await consumer.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO synapsia_admission_experiment.probe_work (event_id) VALUES ({uncertain})", timeout.Token);
+        await transaction.CommitAsync(timeout.Token);
+        Check(inserted == (i == 0 ? 1 : 0), i == 0 ? "Première prise en charge persistée" : "Seconde livraison dédupliquée");
+        await channel.BasicAckAsync(delivery!.DeliveryTag, multiple: false, cancellationToken: timeout.Token);
+    }
+    await using (var observer = Db())
+    {
+        var inbox = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.probe_inbox").SingleAsync(timeout.Token);
+        var work = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.probe_work").SingleAsync(timeout.Token);
+        Check(inbox == 1 && work == 1, "Une seule entrée inbox et une seule prise en charge sont persistées");
+    }
+    Check(await channel.BasicGetAsync(queueName, autoAck: false, cancellationToken: timeout.Token) is null, "Aucune livraison supplémentaire");
+    Console.WriteLine("Publication et déduplication expérimentales ; récupération, concurrence et topologie produit non qualifiées.");
     return 0;
 }
 catch (Exception error)
