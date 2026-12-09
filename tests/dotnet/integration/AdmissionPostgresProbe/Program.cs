@@ -171,7 +171,66 @@ try
               && await observer.Audit.CountAsync(timeout.Token) == 2,
             "Une seule nouvelle exécution et une seule approbation consommée sont persistées");
     }
-    Console.WriteLine("Concurrence expérimentale ; rollback concurrent et commit incertain non qualifiés.");
+    Console.WriteLine("CAS — Première admission interrompue avant commit");
+    timeout.CancelAfter(TimeSpan.FromSeconds(30));
+    await using (var setup = NewContext())
+    {
+        var slot = await setup.Slots.SingleAsync(timeout.Token);
+        slot.ExecutionId = null; // Only the disposable test database is reset.
+        setup.Approvals.AddRange(
+            new Approval { OrganizationId = "org", Id = "approval-4", RevisionId = "revision-4" },
+            new Approval { OrganizationId = "org", Id = "approval-5", RevisionId = "revision-5" });
+        await setup.SaveChangesAsync(timeout.Token);
+    }
+    await using (var hold = new NpgsqlCommand("SELECT pg_advisory_lock(7298104)", coordinator))
+        await hold.ExecuteNonQueryAsync(timeout.Token);
+
+    await using var cancelledContext = NewContext();
+    await using var waitingContext = NewContext();
+    await cancelledContext.Database.OpenConnectionAsync(timeout.Token);
+    await waitingContext.Database.OpenConnectionAsync(timeout.Token);
+    var cancelledPid = ((NpgsqlConnection)cancelledContext.Database.GetDbConnection()).ProcessID;
+    var waitingPid = ((NpgsqlConnection)waitingContext.Database.GetDbConnection()).ProcessID;
+    using var firstCancellation = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+    var cancelledTask = new PostgresAdmissionService(cancelledContext).AdmitAsync(
+        new("org", "race-rollback-1", "revision-4", "approval-4"), firstCancellation.Token);
+    await WaitBlocked(cancelledPid, controllerPid);
+    var waitingTask = new PostgresAdmissionService(waitingContext).AdmitAsync(
+        new("org", "race-rollback-2", "revision-5", "approval-5"), timeout.Token);
+    await WaitBlocked(waitingPid, cancelledPid);
+    Check(!cancelledTask.IsCompleted && !waitingTask.IsCompleted, "La seconde admission attend la première avant interruption");
+    firstCancellation.Cancel();
+    var cancelled = false;
+    try { await cancelledTask.WaitAsync(timeout.Token); }
+    catch (OperationCanceledException) when (!timeout.IsCancellationRequested) { cancelled = true; }
+    catch (DbUpdateException error) when (!timeout.IsCancellationRequested && error.InnerException is OperationCanceledException) { cancelled = true; }
+    Check(cancelled, "La première admission est annulée avant commit");
+    await using (var observer = NewContext())
+    {
+        Check(!await observer.Executions.AsNoTracking().AnyAsync(x => x.IdempotencyKey == "race-rollback-1", timeout.Token)
+              && !(await observer.Approvals.AsNoTracking().SingleAsync(x => x.Id == "approval-4", timeout.Token)).Consumed,
+              "La première admission ne laisse ni exécution ni approbation consommée");
+    }
+    await using (var release = new NpgsqlCommand("SELECT pg_advisory_unlock(7298104)", coordinator))
+        Check((bool)(await release.ExecuteScalarAsync(timeout.Token))!, "La barrière expérimentale est libérée");
+    var recovered = await waitingTask.WaitAsync(timeout.Token);
+    Check(recovered.Outcome == AdmissionOutcome.Accepted && recovered.ExecutionId is not null,
+        "La seconde admission réussit après le rollback");
+    await using (var observer = NewContext())
+    {
+        var approvals = await observer.Approvals.AsNoTracking().ToListAsync(timeout.Token);
+        var slot = await observer.Slots.AsNoTracking().SingleAsync(timeout.Token);
+        Check(!approvals.Single(x => x.Id == "approval-4").Consumed
+              && approvals.Single(x => x.Id == "approval-5").Consumed
+              && slot.ExecutionId == recovered.ExecutionId
+              && await observer.Executions.CountAsync(timeout.Token) == 3
+              && await observer.Outbox.CountAsync(timeout.Token) == 3
+              && await observer.Audit.CountAsync(timeout.Token) == 3
+              && await observer.Outbox.CountAsync(x => x.ExecutionId == recovered.ExecutionId, timeout.Token) == 1
+              && await observer.Audit.CountAsync(x => x.ExecutionId == recovered.ExecutionId, timeout.Token) == 1,
+            "Seuls les effets de la seconde admission sont persistés");
+    }
+    Console.WriteLine("Concurrence expérimentale ; commit incertain non qualifié.");
     return 0;
 }
 catch (Exception error)
