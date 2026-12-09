@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Synthetic AMQP worker; parent .NET process owns all PostgreSQL writes."""
+import json
+import os
+import sys
+
+import pika
+
+
+def main():
+    if len(sys.argv) != 2:
+        raise ValueError("File de test requise")
+    queue = sys.argv[1]
+    params = pika.URLParameters(os.environ["SYNAPSIA_PROBE_BROKER"])
+    params.socket_timeout = 10
+    params.blocked_connection_timeout = 10
+    connection = pika.BlockingConnection(params)
+    try:
+        channel = connection.channel()
+        method, properties, body = channel.basic_get(queue=queue, auto_ack=False)
+        if method is None or properties is None or not properties.message_id:
+            raise RuntimeError("Livraison ou identifiant absent")
+        payload = json.loads(body)
+        if payload["eventId"] != properties.message_id or not payload["executionId"]:
+            raise RuntimeError("Identité du message incohérente")
+        print("DELIVERY " + json.dumps(payload, separators=(",", ":")), flush=True)
+        if sys.stdin.readline().strip() != "CLAIM_COMMITTED":
+            raise RuntimeError("Prise en charge non confirmée")
+        channel.basic_ack(method.delivery_tag)
+        channel.queue_declare(queue=queue, passive=True)
+        print("ACK_PROCESSED", flush=True)
+        # Parent must terminate this process at the barrier.
+        if sys.stdin.readline() != "":
+            raise RuntimeError("Interruption attendue")
+        return 1
+    finally:
+        if connection.is_open:
+            connection.close()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as error:
+        print(f"WORKER ÉCHEC : {type(error).__name__}", file=sys.stderr, flush=True)
+        sys.exit(1)

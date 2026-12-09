@@ -1,0 +1,129 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using RabbitMQ.Client;
+using Synapsia.Application.Admission;
+using Synapsia.Infrastructure.Admission;
+using Testcontainers.PostgreSql;
+using Testcontainers.RabbitMq;
+
+if (args.Length != 2 || !File.Exists(args[0]) || !File.Exists(args[1]))
+{
+    Console.Error.WriteLine("Usage: IntegratedAdmissionProbe <python> <worker.py>");
+    return 2;
+}
+static void Check(bool condition, string message)
+{
+    if (!condition) throw new InvalidOperationException(message);
+    Console.WriteLine("OK " + message);
+}
+
+try
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+    await using var postgres = new PostgreSqlBuilder().WithImage("postgres:18.4").Build();
+    await using var rabbit = new RabbitMqBuilder().WithImage("rabbitmq:4.4.1").Build();
+    await postgres.StartAsync(timeout.Token);
+    await rabbit.StartAsync(timeout.Token);
+    var options = new DbContextOptionsBuilder<AdmissionContext>().UseNpgsql(postgres.GetConnectionString()).Options;
+    AdmissionContext Db() => new(options);
+    await using (var setup = Db())
+    {
+        Check(await setup.Database.EnsureCreatedAsync(timeout.Token), "Schéma synthétique créé");
+        setup.Slots.Add(new GlobalSlot { Id = 1 });
+        setup.Approvals.Add(new Approval { OrganizationId = "org", Id = "approval", RevisionId = "revision" });
+        await setup.SaveChangesAsync(timeout.Token);
+        await setup.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE synapsia_admission_experiment.integrated_inbox (event_id uuid PRIMARY KEY);
+            CREATE TABLE synapsia_admission_experiment.integrated_work
+              (event_id uuid PRIMARY KEY REFERENCES synapsia_admission_experiment.integrated_inbox(event_id),
+               execution_id uuid NOT NULL, state text NOT NULL, generation integer NOT NULL);
+            """, timeout.Token);
+    }
+    var request = new AdmissionRequest("org", "request", "revision", "approval");
+    AdmissionResult admission;
+    await using (var db = Db()) admission = await new PostgresAdmissionService(db).AdmitAsync(request, timeout.Token);
+    Check(admission.Outcome == AdmissionOutcome.Accepted && admission.ExecutionId is not null, "Admission réelle acceptée");
+    OutboxEvent entry;
+    await using (var observer = Db())
+    {
+        entry = await observer.Outbox.AsNoTracking().SingleAsync(timeout.Token);
+        var slot = await observer.Slots.AsNoTracking().SingleAsync(timeout.Token);
+        var approval = await observer.Approvals.AsNoTracking().SingleAsync(timeout.Token);
+        Check(entry.ExecutionId == admission.ExecutionId && entry.Status == "pending" && slot.ExecutionId == admission.ExecutionId && approval.Consumed,
+            "Admission, approbation, créneau et outbox persistés");
+    }
+    var factory = new ConnectionFactory { Uri = new Uri(rabbit.GetConnectionString()), AutomaticRecoveryEnabled = false };
+    await using var connection = await factory.CreateConnectionAsync(timeout.Token);
+    var channelOptions = new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true);
+    await using var channel = await connection.CreateChannelAsync(channelOptions, timeout.Token);
+    var queue = "synapsia.integrated." + Guid.NewGuid().ToString("N");
+    await channel.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false, cancellationToken: timeout.Token);
+    var body = JsonSerializer.SerializeToUtf8Bytes(new { eventId = entry.Id, executionId = entry.ExecutionId });
+    await channel.BasicPublishAsync("", queue, true, new BasicProperties { MessageId = entry.Id.ToString(), Persistent = true }, body, timeout.Token);
+    await using (var relay = Db())
+    {
+        var updated = await relay.Outbox.Where(x => x.Id == entry.Id && x.Status == "pending")
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Status, "confirmed"), timeout.Token);
+        Check(updated == 1, "Publication de l'événement réel confirmée et enregistrée");
+    }
+    using (var worker = new Process { StartInfo = new ProcessStartInfo(args[0])
+    {
+        UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+    } })
+    {
+        worker.StartInfo.ArgumentList.Add(args[1]);
+        worker.StartInfo.ArgumentList.Add(queue);
+        worker.StartInfo.Environment["SYNAPSIA_PROBE_BROKER"] = rabbit.GetConnectionString();
+        if (!worker.Start()) throw new InvalidOperationException("Démarrage du worker impossible");
+        var stderr = worker.StandardError.ReadToEndAsync(timeout.Token);
+        try
+        {
+            var line = await worker.StandardOutput.ReadLineAsync(timeout.Token);
+            if (line is null || !line.StartsWith("DELIVERY ", StringComparison.Ordinal)) throw new InvalidOperationException("Livraison Python absente");
+            using (var delivery = JsonDocument.Parse(line[9..]))
+                Check(delivery.RootElement.GetProperty("eventId").GetGuid() == entry.Id && delivery.RootElement.GetProperty("executionId").GetGuid() == admission.ExecutionId,
+                    "Worker Python reçoit les identités de l'admission");
+            // This local pipe simulates a command boundary. The worker has no internal database credentials.
+            await using (var controller = Db())
+            await using (var transaction = await controller.Database.BeginTransactionAsync(timeout.Token))
+            {
+                await controller.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO synapsia_admission_experiment.integrated_inbox VALUES ({entry.Id})", timeout.Token);
+                await controller.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO synapsia_admission_experiment.integrated_work VALUES ({entry.Id}, {entry.ExecutionId}, 'claimed', 1)", timeout.Token);
+                await transaction.CommitAsync(timeout.Token);
+            }
+            await worker.StandardInput.WriteLineAsync("CLAIM_COMMITTED".AsMemory(), timeout.Token);
+            await worker.StandardInput.FlushAsync(timeout.Token);
+            Check(await worker.StandardOutput.ReadLineAsync(timeout.Token) == "ACK_PROCESSED", "Prise en charge durable avant acquittement traité");
+            worker.Kill(entireProcessTree: true);
+            await worker.WaitForExitAsync(timeout.Token);
+            Check(worker.HasExited, "Fin du worker Python confirmée");
+        }
+        finally
+        {
+            if (!worker.HasExited) { worker.Kill(entireProcessTree: true); await worker.WaitForExitAsync(); }
+            var error = await stderr;
+            if (!string.IsNullOrWhiteSpace(error)) Console.Error.WriteLine("Worker : " + error);
+        }
+    }
+    Check(await channel.BasicGetAsync(queue, autoAck: false, cancellationToken: timeout.Token) is null, "Aucune nouvelle livraison après acquittement");
+    await using (var recovery = Db())
+    {
+        var count = await recovery.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.integrated_work SET state = 'recovering', generation = 2 WHERE event_id = {entry.Id} AND execution_id = {entry.ExecutionId} AND state = 'claimed' AND generation = 1", timeout.Token);
+        var repeat = await recovery.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.integrated_work SET state = 'recovering', generation = 2 WHERE event_id = {entry.Id} AND execution_id = {entry.ExecutionId} AND state = 'claimed' AND generation = 1", timeout.Token);
+        Check(count == 1 && repeat == 0, "Reprise durable unique après fin confirmée");
+    }
+    await using (var observer = Db())
+    {
+        var inbox = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.integrated_inbox").SingleAsync(timeout.Token);
+        var work = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.integrated_work WHERE state = 'recovering' AND generation = 2").SingleAsync(timeout.Token);
+        Check(inbox == 1 && work == 1, "Une seule entrée inbox et une seule reprise persistées");
+    }
+    Console.WriteLine("Parcours intégré synthétique ; relais, API, autorité cible et récupération produit non qualifiés.");
+    return 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine($"ÉCHEC / NON CONCLUANT : {error.GetType().Name} : {error.Message}");
+    return 1;
+}

@@ -56,3 +56,16 @@ Le scénario intercepte aussi une confirmation AMQP avant sa réception par le r
 Un cas lance un consommateur de test dans un processus distinct, persiste sa prise en charge, attend que RabbitMQ ait traité son acquittement, puis interrompt le processus. Son succès au commit `d62405c` a été rapporté sur Nyx ; les journaux complets ne sont pas conservés ici. Une extension préparée teste deux récupérations concurrentes avec attente de verrou observée et lecture indépendante avant commit. Cette extension reste à compiler et exécuter ; elle ne teste ni l'autorité sur la cible ni le service produit. Les connexions et tables sont propres aux conteneurs temporaires.
 
 Une extension expérimentale prépare aussi une table de réservations synthétique : deux transactions se disputent l'événement avec `SKIP LOCKED`, puis un processus de relais est interrompu après interception de sa confirmation. Une reprise n'est autorisée qu'après constat de sa fin ; l'ancienne génération ne peut finaliser et les deux livraisons sont dédupliquées. Ce scénario n'a pas encore été exécuté, n'utilise pas le modèle outbox du produit et ne constitue pas un relais opérationnel.
+
+## Parcours intégré .NET / Python expérimental
+
+Le programme `IntegratedAdmissionProbe` prépare une première chaîne sur deux conteneurs temporaires : admission par le service .NET réel, lecture de son événement outbox, publication confirmée, réception par un processus Python distinct, persistance synthétique de la prise en charge par le processus .NET, acquittement puis interruption et reprise simulée. La communication par entrée/sortie standard simule la commande du worker vers le Control Plane : elle ne constitue pas une API HTTP ni une identité technique. Le worker Python ne reçoit aucune connexion PostgreSQL. Aucun accès cible n'est effectué.
+
+Avec un environnement virtuel Python préalablement créé et l'accès à NuGet et aux images Docker :
+
+```bash
+.local/contract-python/bin/python -m pip install 'pika==1.5.1'
+dotnet run --project tests/dotnet/integration/IntegratedAdmissionProbe/IntegratedAdmissionProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_dotnet_worker.py
+```
+
+Cette expérience ne met pas encore en œuvre les réservations du relais, un `BackgroundService`, le protocole de fencing cible ou la reprise produit. Les versions transitives et les images ne sont pas verrouillées ; elle reste à compiler et exécuter. Son succès éventuel ne qualifie pas le Walking Skeleton complet.
