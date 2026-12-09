@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../OutboxRabbitProbe/ConfirmProxy.cs" Link="ConfirmProxy.cs" />
     <ProjectReference Include="../../../../apps/api/Synapsia.Infrastructure/Synapsia.Infrastructure.csproj" />
     <PackageReference Include="Testcontainers.PostgreSql" Version="4.8.1" />
     <PackageReference Include="Testcontainers.RabbitMq" Version="4.8.1" />

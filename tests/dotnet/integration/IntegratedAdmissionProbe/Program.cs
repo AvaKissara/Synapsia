@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using RabbitMQ.Client;
@@ -7,6 +8,8 @@ using Synapsia.Infrastructure.Admission;
 using Testcontainers.PostgreSql;
 using Testcontainers.RabbitMq;
 
+if (args.Length == 4 && args[0] == "--relay-worker" && Guid.TryParse(args[2], out var workerEvent) && Guid.TryParse(args[3], out var workerExecution))
+    return await InterruptedRelay.Run(args[1], workerEvent, workerExecution);
 if (args.Length != 2 || !File.Exists(args[0]) || !File.Exists(args[1]))
 {
     Console.Error.WriteLine("Usage: IntegratedAdmissionProbe <python> <worker.py>");
@@ -83,10 +86,52 @@ try
             "Un autre propriétaire ne peut pas finaliser la réservation");
     }
     var body = JsonSerializer.SerializeToUtf8Bytes(new { eventId = entry.Id, executionId = entry.ExecutionId });
+    Console.WriteLine("CAS — Confirmation perdue sur l'outbox de l'admission");
+    using (var interrupted = new Process { StartInfo = new ProcessStartInfo("dotnet")
+    {
+        UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
+    } })
+    {
+        interrupted.StartInfo.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+        interrupted.StartInfo.ArgumentList.Add("--relay-worker");
+        interrupted.StartInfo.ArgumentList.Add(queue);
+        interrupted.StartInfo.ArgumentList.Add(entry.Id.ToString());
+        interrupted.StartInfo.ArgumentList.Add(entry.ExecutionId.ToString());
+        interrupted.StartInfo.Environment["SYNAPSIA_PROBE_BROKER"] = rabbit.GetConnectionString();
+        if (!interrupted.Start()) throw new InvalidOperationException("Démarrage du relais impossible");
+        var stderr = interrupted.StandardError.ReadToEndAsync(timeout.Token);
+        try
+        {
+            Check(await interrupted.StandardOutput.ReadLineAsync(timeout.Token) == "RELAY_CONFIRM_INTERCEPTED", "Confirmation du relais initial interceptée");
+            interrupted.Kill(entireProcessTree: true);
+            await interrupted.WaitForExitAsync(timeout.Token);
+            Check(interrupted.HasExited, "Fin du relais initial confirmée");
+        }
+        finally
+        {
+            if (!interrupted.HasExited) { interrupted.Kill(entireProcessTree: true); await interrupted.WaitForExitAsync(); }
+            var error = await stderr;
+            if (!string.IsNullOrWhiteSpace(error)) Console.Error.WriteLine("Relais : " + error);
+        }
+    }
+    await using (var observer = Db())
+    {
+        var current = await observer.Outbox.AsNoTracking().SingleAsync(x => x.Id == entry.Id, timeout.Token);
+        Check(current.Status == "in_flight" && current.RelayOwner == "relay-a" && current.RelayGeneration == 1,
+            "Réservation initiale durable et publication non confirmée");
+    }
+    await using (var recovery = Db())
+        Check(await new OutboxReservations(recovery).RequeueAfterConfirmedOwnerExitAsync(reservation!, timeout.Token), "Réservation récupérable après fin confirmée");
+    OutboxReservation? resumed;
+    await using (var recovery = Db())
+        resumed = await new OutboxReservations(recovery).TryReserveAsync(entry.Id, "relay-b", timeout.Token);
+    Check(resumed is not null && resumed.Generation == 2, "Nouvelle génération réservée");
+    await using (var stale = Db())
+        Check(!await new OutboxReservations(stale).MarkConfirmedAsync(reservation!, timeout.Token), "Ancienne génération refusée");
     await channel.BasicPublishAsync("", queue, true, new BasicProperties { MessageId = entry.Id.ToString(), Persistent = true }, body, timeout.Token);
     await using (var relay = Db())
     {
-        var updated = await new OutboxReservations(relay).MarkConfirmedAsync(reservation!, timeout.Token);
+        var updated = await new OutboxReservations(relay).MarkConfirmedAsync(resumed!, timeout.Token);
         Check(updated, "Publication de l'événement réservé confirmée et enregistrée");
     }
     using (var worker = new Process { StartInfo = new ProcessStartInfo(args[0])
@@ -128,7 +173,17 @@ try
             if (!string.IsNullOrWhiteSpace(error)) Console.Error.WriteLine("Worker : " + error);
         }
     }
-    Check(await channel.BasicGetAsync(queue, autoAck: false, cancellationToken: timeout.Token) is null, "Aucune nouvelle livraison après acquittement");
+    var duplicate = await channel.BasicGetAsync(queue, autoAck: false, cancellationToken: timeout.Token);
+    Check(duplicate is not null && duplicate.BasicProperties.MessageId == entry.Id.ToString(), "La republication conserve l'identifiant");
+    using (var duplicateBody = JsonDocument.Parse(duplicate!.Body))
+        Check(duplicateBody.RootElement.GetProperty("eventId").GetGuid() == entry.Id && duplicateBody.RootElement.GetProperty("executionId").GetGuid() == entry.ExecutionId, "Contenu de la seconde livraison conforme");
+    await using (var dedupe = Db())
+    {
+        var inserted = await dedupe.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO synapsia_admission_experiment.integrated_inbox VALUES ({entry.Id}) ON CONFLICT DO NOTHING", timeout.Token);
+        Check(inserted == 0, "La seconde livraison est dédupliquée après prise en charge durable");
+    }
+    await channel.BasicAckAsync(duplicate!.DeliveryTag, multiple: false, cancellationToken: timeout.Token);
+    Check(await channel.BasicGetAsync(queue, autoAck: false, cancellationToken: timeout.Token) is null, "Aucune livraison supplémentaire");
     await using (var recovery = Db())
     {
         var count = await recovery.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.integrated_work SET state = 'recovering', generation = 2 WHERE event_id = {entry.Id} AND execution_id = {entry.ExecutionId} AND state = 'claimed' AND generation = 1", timeout.Token);
