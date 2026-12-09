@@ -1,5 +1,9 @@
 # Synapsia — Architecture du MVP
 
+> **Transition proposée :** [ADR 0011](adr/0011-orientation-control-plane-dotnet.md) envisage ASP.NET Core/.NET 10 pour le Control Plane, avec EF Core/Npgsql et SQL explicite, sous réserve de qualification. Les références NestJS/Prisma ci-dessous sont historiques dans cette perspective. Les responsabilités et garanties restent inchangées. Le relais outbox et la récupération sont envisagés comme BackgroundService dans le processus API ; les appels externes restent hors des transactions internes longues.
+
+
+
 **Version :** 0.2  
 **Statut :** principes des ADR acceptés ; détails et qualification en cours. Aucune implémentation ni garantie de production revendiquée.  
 **Périmètre :** prototype local, mono-organisation, données synthétiques ; un CSV vers une table PostgreSQL préexistante.

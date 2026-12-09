@@ -1,5 +1,9 @@
 # Synapsia — Modèle de domaine
 
+> **Transition proposée :** [ADR 0011](adr/0011-orientation-control-plane-dotnet.md) envisage ASP.NET Core à la place de NestJS pour le Control Plane. Les références de langage ci-dessous sont historiques ; les invariants et le statut ouvert de DM-01 à DM-10 restent inchangés.
+
+
+
 **Version :** 0.1  
 **Statut :** modèle soumis à validation ; DM-01 à DM-10 explicitement à arbitrer individuellement. Les invariants fonctionnels déjà validés restent applicables.
 **Langue :** français  

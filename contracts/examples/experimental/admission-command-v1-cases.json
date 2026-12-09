@@ -1,0 +1,10 @@
+[
+  {"name": "valid", "valid": true, "value": {"contractVersion": "1", "organizationId": "org-synthetic", "idempotencyKey": "request-1", "revisionId": "revision-1", "approvalId": "approval-1"}},
+  {"name": "unicode-is-preserved", "valid": true, "value": {"contractVersion": "1", "organizationId": "org-synthetic", "idempotencyKey": "clé-é", "revisionId": "revision-1", "approvalId": "approval-1"}},
+  {"name": "missing-approval", "valid": false, "value": {"contractVersion": "1", "organizationId": "org-synthetic", "idempotencyKey": "request-1", "revisionId": "revision-1"}},
+  {"name": "null-key", "valid": false, "value": {"contractVersion": "1", "organizationId": "org-synthetic", "idempotencyKey": null, "revisionId": "revision-1", "approvalId": "approval-1"}},
+  {"name": "empty-key", "valid": false, "value": {"contractVersion": "1", "organizationId": "org-synthetic", "idempotencyKey": "", "revisionId": "revision-1", "approvalId": "approval-1"}},
+  {"name": "unknown-version", "valid": false, "value": {"contractVersion": "2", "organizationId": "org-synthetic", "idempotencyKey": "request-1", "revisionId": "revision-1", "approvalId": "approval-1"}},
+  {"name": "numeric-identifier", "valid": false, "value": {"contractVersion": "1", "organizationId": "org-synthetic", "idempotencyKey": "request-1", "revisionId": 1, "approvalId": "approval-1"}},
+  {"name": "unknown-property", "valid": false, "value": {"contractVersion": "1", "organizationId": "org-synthetic", "idempotencyKey": "request-1", "revisionId": "revision-1", "approvalId": "approval-1", "extra": true}}
+]

@@ -1,5 +1,7 @@
 # ADR 0001 — Propriété de l'état et séparation API / worker
 
+> [ADR 0011](0011-orientation-control-plane-dotnet.md) propose une transition conditionnelle vers .NET ; les références NestJS/Prisma ci-dessous sont historiques dans cette perspective. Les principes et le statut du présent ADR restent inchangés.
+
 **Statut :** Accepté  
 **Date de décision :** 2026-12-02 — principe retenu ; qualification technique distincte.
 **Date :** 2026-12-02  

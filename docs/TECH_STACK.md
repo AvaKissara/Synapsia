@@ -1,5 +1,27 @@
 # Synapsia — Stack technique
 
+> **Orientation conditionnelle :** [ADR 0011](adr/0011-orientation-control-plane-dotnet.md) propose C#/ASP.NET Core .NET 10 LTS pour le Control Plane, EF Core/Npgsql pour la base interne et du SQL PostgreSQL explicite pour les opérations critiques. Les références NestJS/Prisma et outils backend associés ci-dessous sont historiques dans cette perspective. Python et ses choix restent soumis à leurs propres preuves. RabbitMQ.Client, JSON Schema Draft 2020-12, un validateur .NET à choisir, System.Text.Json, OpenAPI ASP.NET Core, xUnit et Testcontainers for .NET sont des candidats. Versions exactes, compatibilité, correctifs et images restent à qualifier. pnpm reste prévu pour le frontend, NuGet pour .NET et uv pour Python ; ILogger et OpenTelemetry sont envisagés, Serilog facultatif.
+
+## Organisation .NET envisagée
+
+```text
+apps/web/                           # interface prévue
+apps/api/Synapsia.Api/              # HTTP utilisateur/interne et composition
+apps/api/Synapsia.Domain/           # règles et invariants
+apps/api/Synapsia.Application/      # cas d'utilisation et ports nécessaires
+apps/api/Synapsia.Infrastructure/   # PostgreSQL, messagerie et stockage
+workers/migration-engine/           # moteur Python prévu
+contracts/                          # schémas et exemples prévus
+tests/dotnet/unit/                  # tests unitaires envisagés
+tests/dotnet/integration/           # tests d'intégration envisagés
+tests/dotnet/contracts/             # tests de contrats envisagés
+scripts/experimental/               # expériences existantes conservées
+```
+
+Application dépend de Domain ; Infrastructure implémente les ports nécessaires de Application et dépend du domaine ; Api compose Application et Infrastructure. Domain ne dépend pas des adaptateurs. Chaque opération de fond crée un scope adapté ; un DbContext n'est pas partagé concurremment. Les ports correspondent aux opérations réelles sans repository générique imposé. L'arborescence est proposée, pas créée ni figée.
+
+
+
 **Version :** 0.2  
 **Statut :** proposition soumise à revue ; aucune compatibilité ou performance n'est encore démontrée.  
 **Périmètre :** prototype local mono-organisation sur données synthétiques, CSV vers une table PostgreSQL préexistante.

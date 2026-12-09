@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://synapsia.invalid/schemas/experimental/admission-command-v1.schema.json",
+  "title": "Commande logique expérimentale d'admission, version 1",
+  "type": "object",
+  "required": ["contractVersion", "organizationId", "idempotencyKey", "revisionId", "approvalId"],
+  "properties": {
+    "contractVersion": {"const": "1"},
+    "organizationId": {"type": "string", "minLength": 1},
+    "idempotencyKey": {"type": "string", "minLength": 1},
+    "revisionId": {"type": "string", "minLength": 1},
+    "approvalId": {"type": "string", "minLength": 1}
+  },
+  "additionalProperties": false
+}

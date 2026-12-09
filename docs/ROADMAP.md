@@ -1,5 +1,33 @@
 # Synapsia — Feuille de route
 
+## Walking Skeleton .NET conditionnel
+
+Selon [ADR 0011](adr/0011-orientation-control-plane-dotnet.md), préparer après revue documentaire une première tranche intégrée réutilisable : API ASP.NET Core, admission PostgreSQL via EF Core/Npgsql et SQL critique, outbox, relais RabbitMQ, worker Python de test, récupération et contrats partagés. Elle ne constitue ni le produit complet ni une qualification globale. Le relais et la récupération sont envisagés dans le processus API via BackgroundService ; leurs scopes sont indépendants et aucun DbContext n'est partagé concurremment.
+
+La première étape précise le [contrat logique et le protocole de test d'admission](WALKING_SKELETON_ADMISSION.md).
+
+### Critères et preuves à obtenir sur le socle réel
+
+- Deux admissions concurrentes : une seule exécution, consommation atomique de l'approbation, réservation globale et événement outbox dans la même transaction ; rollback sans effet partiel.
+- Même clé et mêmes paramètres : même exécution ; paramètres incompatibles refusés. Après perte de réponse du commit interne, relire l'état durable avec la même identité avant répétition.
+- Après commit interne puis panne : reprise de l'événement durable ; retour mandatory non routé détecté ; confirmation perdue et republication conservent l'identifiant stable sans présumer la livraison. Contrôler aussi la topologie attendue.
+- Prise en charge durable avant acquittement ; après interruption et redélivrance, déduplication sans nouvel effet métier et récupération du travail durable même après acquittement.
+- Vérifier les générations d'autorité, le refus du worker obsolète et le protocole de fencing et de verrou cible existant ; aucune suspicion seule ne transfère l'autorité. Ne pas prétendre que le squelette couvre le moteur complet.
+- Vérifier scopes, absence de partage concurrent des DbContext et SQL natif encapsulé lorsque nécessaire ; aucun appel externe dans une transaction interne longue.
+- Exécuter les mêmes contrats valides et invalides en C#, Python et TypeScript : versions, champs inconnus ou absents, null, dates, entiers et décimaux exacts et Unicode ; vérifier la reproductibilité Compose et les versions et digests utilisés.
+
+### Réutilisation des expériences
+
+| Expériences | Réutilisation | Nouvelle preuve requise |
+| --- | --- | --- |
+| SPIKE-01 : sessions, fencing et commits incertains | Scénarios de perte de session, ancien worker et relecture | Intégration de l'API .NET avec le worker et le protocole réel |
+| SPIKE-02 : admission, outbox, redélivrance, relais et récupération | Barrières, fixtures et oracles des scénarios Python | Transactions et client RabbitMQ de la nouvelle implémentation |
+| SPIKE-03 : données, CSV et limites | Fixtures et cas numériques/Unicode pertinents | Conformité interlangages ; pas de qualification automatique du moteur |
+
+Les sorties de campagnes communiquées depuis le portable sont des résultats rapportés, limités aux scripts et environnements indiqués ; les dossiers `.local/qualification/` et leurs journaux ne sont pas présents dans le dépôt. Leur revue indépendante exige leur accès. Conserver les preuves originales et documenter commit, versions, digests, limites et résultats sans inventer de succès. Les spikes et la campagne ER-01 restent nécessaires. Les propositions AR/DM/TS ouvertes ne deviennent pas acceptées par cette tranche.
+
+
+
 **Version :** 0.2  
 **Statut :** proposition de planification ; aucun jalon de développement ou de qualification n'est déclaré achevé.  
 **Date :** 2026-12-02

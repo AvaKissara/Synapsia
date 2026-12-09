@@ -1,5 +1,7 @@
 # ADR 0005 — Contrats interservices et valeurs exactes
 
+> [ADR 0011](0011-orientation-control-plane-dotnet.md) propose une transition conditionnelle vers .NET ; Ajv côté backend est un choix historique dans cette perspective et un validateur .NET reste à qualifier. Les principes et le statut du présent ADR restent inchangés.
+
 **Statut :** Accepté  
 **Date de décision :** 2026-12-02 — principe retenu ; qualification technique distincte.
 **Date :** 2026-12-02  

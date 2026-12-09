@@ -1,5 +1,9 @@
 # Synapsia — Périmètre du MVP
 
+> **Transition proposée :** [ADR 0011](adr/0011-orientation-control-plane-dotnet.md) envisage .NET pour le Control Plane et conserve Python, sous réserve de validation. Les références NestJS/Prisma sont historiques dans cette perspective. Les formats, limites, volumes et critères d'acceptation restent inchangés.
+
+
+
 **Version :** 0.2  
 **Statut :** validé
 **Références :** `VISION.md` v0.2 ; `FUNCTIONAL_SPECIFICATION.md` v1.0.1 (validés)  
