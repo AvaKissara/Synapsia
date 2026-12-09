@@ -59,13 +59,35 @@ try
     await using var channel = await connection.CreateChannelAsync(channelOptions, timeout.Token);
     var queue = "synapsia.integrated." + Guid.NewGuid().ToString("N");
     await channel.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false, cancellationToken: timeout.Token);
+    await using (var locked = Db())
+    await using (var contender = Db())
+    {
+        await using var transaction = await locked.Database.BeginTransactionAsync(timeout.Token);
+        var row = await locked.Outbox.FromSqlInterpolated($"SELECT * FROM synapsia_admission_experiment.\"Outbox\" WHERE \"Id\" = {entry.Id} FOR UPDATE")
+            .SingleAsync(timeout.Token);
+        Check(row.Status == "pending", "Événement réel verrouillé dans une transaction de contrôle");
+        Check(await new OutboxReservations(contender).TryReserveAsync(entry.Id, "relay-b", timeout.Token) is null,
+            "La réservation ignore l'événement réel déjà verrouillé");
+        await transaction.RollbackAsync(timeout.Token);
+    }
+    OutboxReservation? reservation;
+    await using (var relay = Db())
+        reservation = await new OutboxReservations(relay).TryReserveAsync(entry.Id, "relay-a", timeout.Token);
+    Check(reservation is not null && reservation.EventId == entry.Id && reservation.ExecutionId == entry.ExecutionId && reservation.Generation == 1,
+        "Événement de l'admission réservé par le relais");
+    await using (var competitor = Db())
+    {
+        Check(await new OutboxReservations(competitor).TryReserveAsync(entry.Id, "relay-b", timeout.Token) is null,
+            "Un second relais ne reprend pas la réservation active");
+        Check(!await new OutboxReservations(competitor).MarkConfirmedAsync(reservation! with { Owner = "relay-b" }, timeout.Token),
+            "Un autre propriétaire ne peut pas finaliser la réservation");
+    }
     var body = JsonSerializer.SerializeToUtf8Bytes(new { eventId = entry.Id, executionId = entry.ExecutionId });
     await channel.BasicPublishAsync("", queue, true, new BasicProperties { MessageId = entry.Id.ToString(), Persistent = true }, body, timeout.Token);
     await using (var relay = Db())
     {
-        var updated = await relay.Outbox.Where(x => x.Id == entry.Id && x.Status == "pending")
-            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Status, "confirmed"), timeout.Token);
-        Check(updated == 1, "Publication de l'événement réel confirmée et enregistrée");
+        var updated = await new OutboxReservations(relay).MarkConfirmedAsync(reservation!, timeout.Token);
+        Check(updated, "Publication de l'événement réservé confirmée et enregistrée");
     }
     using (var worker = new Process { StartInfo = new ProcessStartInfo(args[0])
     {

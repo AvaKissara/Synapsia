@@ -56,6 +56,8 @@ public sealed class OutboxEvent
     public Guid ExecutionId { get; set; }
     public string EventType { get; set; } = "";
     public string Status { get; set; } = "";
+    public string? RelayOwner { get; set; }
+    public long RelayGeneration { get; set; }
 }
 
 public sealed class AdmissionAudit

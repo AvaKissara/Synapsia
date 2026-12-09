@@ -68,4 +68,6 @@ Avec un environnement virtuel Python préalablement créé et l'accès à NuGet 
 dotnet run --project tests/dotnet/integration/IntegratedAdmissionProbe/IntegratedAdmissionProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_dotnet_worker.py
 ```
 
-Cette expérience ne met pas encore en œuvre les réservations du relais, un `BackgroundService`, le protocole de fencing cible ou la reprise produit. Les versions transitives et les images ne sont pas verrouillées ; elle reste à compiler et exécuter. Son succès éventuel ne qualifie pas le Walking Skeleton complet.
+Une extension expérimentale prépare des réservations directement sur l'outbox produite par l'admission : `SKIP LOCKED`, propriétaire et génération encadrent la confirmation. Le chemin de remise en attente exige une fin du propriétaire établie indépendamment ; le service ne démontre pas lui-même cette fin. Aucun mécanisme automatique de reprise de réservation n'est encore intégré. L'ajout de colonnes nécessite une migration pour une base persistante ; l'essai utilise une base temporaire neuve et `EnsureCreated`.
+
+Cette expérience ne met pas encore en œuvre un `BackgroundService`, le protocole de fencing cible ou la reprise produit. Les versions transitives et les images ne sont pas verrouillées ; cette extension reste à compiler et exécuter. Son succès éventuel ne qualifie pas le Walking Skeleton complet.
