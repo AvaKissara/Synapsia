@@ -42,3 +42,13 @@ dotnet run --project tests/dotnet/integration/AdmissionCommitLossProbe/Admission
 ```
 
 L'exécution démarre un conteneur PostgreSQL temporaire distinct des services Compose. Son succès resterait limité à ces deux cas ; il ne qualifie ni l'admission complète, ni la récupération, ni les autres scénarios de panne.
+
+## Essai de publication outbox / RabbitMQ
+
+Un essai préparatoire `OutboxRabbitProbe` utilise deux conteneurs temporaires distincts des services Compose. Il lit des événements synthétiques en base, publie séquentiellement avec confirmations et `mandatory`, puis enregistre une confirmation après succès. Il vérifie la réception dans une file connue et le maintien en attente d'un message retourné sans route.
+
+```bash
+dotnet run --project tests/dotnet/integration/OutboxRabbitProbe/OutboxRabbitProbe.csproj
+```
+
+Cet essai ne constitue pas encore le relais du produit : il n'est pas raccordé à l'API, ne réserve pas les événements et ne traite ni publication concurrente, ni confirmation perdue, ni récupération après interruption. Une confirmation sans retour prouve un routage vers au moins une file, pas nécessairement vers la file attendue ; le test vérifie celle-ci séparément. Les données, identifiants et topologie sont synthétiques. Les versions des paquets et images sont candidates ; les dépendances transitives et digests ne sont pas verrouillés.
