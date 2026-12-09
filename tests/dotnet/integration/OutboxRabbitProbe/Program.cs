@@ -11,6 +11,8 @@ using Testcontainers.RabbitMq;
 
 if (args.Length == 3 && args[0] == "--recovery-worker" && Guid.TryParse(args[2], out var workerEvent))
     return await RecoveryWorker.Run(args[1], workerEvent);
+if (args.Length == 3 && args[0] == "--relay-worker" && Guid.TryParse(args[2], out var relayEvent))
+    return await RelayWorker.Run(args[1], relayEvent);
 if (args.Length != 0)
 {
     Console.Error.WriteLine("Arguments incorrects.");
@@ -226,7 +228,104 @@ try
         var work = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.recovery_work WHERE state = 'recovering' AND generation = 2 AND owner = 'recovery'").SingleAsync(timeout.Token);
         Check(inbox == 1 && work == 1, "Une seule entrée inbox et une seule reprise sont persistées");
     }
-    Console.WriteLine("Récupération concurrente synthétique ; autorité cible et protocole complet non qualifiés.");
+    Console.WriteLine("CAS — Réservation concurrente et reprise du relais");
+    var relayId = Guid.NewGuid();
+    await using (var setup = Db())
+    {
+        await setup.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE synapsia_admission_experiment.relay_reservation
+                (event_id uuid PRIMARY KEY, state text NOT NULL, owner text, generation integer NOT NULL);
+            CREATE TABLE synapsia_admission_experiment.relay_inbox (event_id uuid PRIMARY KEY);
+            CREATE TABLE synapsia_admission_experiment.relay_work
+                (event_id uuid PRIMARY KEY REFERENCES synapsia_admission_experiment.relay_inbox(event_id));
+            """, timeout.Token);
+        await setup.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO synapsia_admission_experiment.relay_reservation VALUES ({relayId}, 'pending', NULL, 0)", timeout.Token);
+    }
+    await using (var first = Db())
+    await using (var second = Db())
+    {
+        await using var transaction = await first.Database.BeginTransactionAsync(timeout.Token);
+        var claim = await first.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.relay_reservation SET state = 'in_flight', owner = 'relay_a', generation = generation + 1 WHERE event_id = (SELECT event_id FROM synapsia_admission_experiment.relay_reservation WHERE event_id = {relayId} AND state = 'pending' FOR UPDATE SKIP LOCKED)", timeout.Token);
+        Check(claim == 1, "Le premier relais prépare sa réservation");
+        var skipped = await second.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.relay_reservation SET state = 'in_flight', owner = 'relay_b', generation = generation + 1 WHERE event_id = (SELECT event_id FROM synapsia_admission_experiment.relay_reservation WHERE event_id = {relayId} AND state = 'pending' FOR UPDATE SKIP LOCKED)", timeout.Token);
+        Check(skipped == 0, "Le second relais ignore la ligne verrouillée");
+        await transaction.CommitAsync(timeout.Token);
+        var busy = await second.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.relay_reservation SET state = 'in_flight', owner = 'relay_b', generation = generation + 1 WHERE event_id = (SELECT event_id FROM synapsia_admission_experiment.relay_reservation WHERE event_id = {relayId} AND state = 'pending' FOR UPDATE SKIP LOCKED)", timeout.Token);
+        Check(busy == 0, "Le second relais ne reprend pas une réservation active");
+    }
+    await using (var observer = Db())
+    {
+        var count = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.relay_reservation WHERE state = 'in_flight' AND owner = 'relay_a' AND generation = 1").SingleAsync(timeout.Token);
+        Check(count == 1, "La réservation initiale est persistée");
+    }
+    using (var relay = new Process { StartInfo = new ProcessStartInfo("dotnet")
+    {
+        UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
+    } })
+    {
+        relay.StartInfo.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+        relay.StartInfo.ArgumentList.Add("--relay-worker");
+        relay.StartInfo.ArgumentList.Add(queueName);
+        relay.StartInfo.ArgumentList.Add(relayId.ToString());
+        relay.StartInfo.Environment["SYNAPSIA_PROBE_BROKER"] = rabbit.GetConnectionString();
+        if (!relay.Start()) throw new InvalidOperationException("Démarrage du relais impossible");
+        var stderr = relay.StandardError.ReadToEndAsync(timeout.Token);
+        try
+        {
+            var marker = await relay.StandardOutput.ReadLineAsync(timeout.Token);
+            Check(marker == "RELAY_CONFIRM_INTERCEPTED", "La confirmation a été interceptée avant réception");
+            relay.Kill(entireProcessTree: true);
+            await relay.WaitForExitAsync(timeout.Token);
+            Check(relay.HasExited, "Fin du relais initial confirmée");
+        }
+        finally
+        {
+            if (!relay.HasExited) { relay.Kill(entireProcessTree: true); await relay.WaitForExitAsync(); }
+            var error = await stderr;
+            if (!string.IsNullOrWhiteSpace(error)) Console.Error.WriteLine("Relais : " + error);
+        }
+    }
+    await using (var recovery = Db())
+    {
+        // A confirmed process exit is the experimental precondition, not a timeout.
+        var reset = await recovery.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.relay_reservation SET state = 'pending', owner = NULL WHERE event_id = {relayId} AND state = 'in_flight' AND owner = 'relay_a' AND generation = 1", timeout.Token);
+        Check(reset == 1, "La réservation abandonnée est rendue récupérable après fin confirmée");
+        var claim = await recovery.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.relay_reservation SET state = 'in_flight', owner = 'relay_b', generation = generation + 1 WHERE event_id = (SELECT event_id FROM synapsia_admission_experiment.relay_reservation WHERE event_id = {relayId} AND state = 'pending' FOR UPDATE SKIP LOCKED)", timeout.Token);
+        Check(claim == 1, "Le relais de reprise réserve une nouvelle génération");
+        var stale = await recovery.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.relay_reservation SET state = 'published' WHERE event_id = {relayId} AND state = 'in_flight' AND owner = 'relay_a' AND generation = 1", timeout.Token);
+        Check(stale == 0, "L'ancienne génération ne peut pas finaliser la publication");
+    }
+    var relayBody = JsonSerializer.SerializeToUtf8Bytes(new { eventId = relayId });
+    await channel.BasicPublishAsync("", queueName, true, new BasicProperties { MessageId = relayId.ToString(), Persistent = true }, relayBody, timeout.Token);
+    await using (var recovery = Db())
+    {
+        var published = await recovery.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.relay_reservation SET state = 'published' WHERE event_id = {relayId} AND state = 'in_flight' AND owner = 'relay_b' AND generation = 2", timeout.Token);
+        Check(published == 1, "Le relais courant enregistre la republication confirmée");
+    }
+    for (var i = 0; i < 2; i++)
+    {
+        var delivery = await channel.BasicGetAsync(queueName, autoAck: false, cancellationToken: timeout.Token);
+        Check(delivery is not null && delivery.BasicProperties.MessageId == relayId.ToString(), "La livraison conserve l'identifiant stable");
+        using (var body = JsonDocument.Parse(delivery!.Body))
+            Check(body.RootElement.GetProperty("eventId").GetGuid() == relayId, "Le contenu de la livraison est conforme");
+        await using var consumer = Db();
+        await using var transaction = await consumer.Database.BeginTransactionAsync(timeout.Token);
+        var inserted = await consumer.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO synapsia_admission_experiment.relay_inbox(event_id) VALUES ({relayId}) ON CONFLICT DO NOTHING", timeout.Token);
+        if (inserted == 1)
+            await consumer.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO synapsia_admission_experiment.relay_work(event_id) VALUES ({relayId})", timeout.Token);
+        await transaction.CommitAsync(timeout.Token);
+        Check(inserted == (i == 0 ? 1 : 0), i == 0 ? "La première livraison crée la prise en charge" : "La seconde livraison est dédupliquée");
+        await channel.BasicAckAsync(delivery!.DeliveryTag, multiple: false, cancellationToken: timeout.Token);
+    }
+    await using (var observer = Db())
+    {
+        var work = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.relay_work").SingleAsync(timeout.Token);
+        var inbox = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.relay_inbox").SingleAsync(timeout.Token);
+        var state = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.relay_reservation WHERE state = 'published' AND owner = 'relay_b' AND generation = 2").SingleAsync(timeout.Token);
+        Check(work == 1 && inbox == 1 && state == 1, "Un seul travail et une publication de génération 2 sont conservés");
+    }
+    Check(await channel.BasicGetAsync(queueName, autoAck: false, cancellationToken: timeout.Token) is null, "Aucune livraison supplémentaire");
+    Console.WriteLine("Réservations synthétiques ; relais produit et protocole complet non qualifiés.");
     return 0;
 }
 catch (Exception error)
