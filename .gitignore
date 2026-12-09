@@ -12,3 +12,5 @@ __pycache__/
 node_modules/
 coverage/
 test-results/
+bin/
+obj/
