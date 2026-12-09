@@ -9,11 +9,6 @@ import threading
 import uuid
 from pathlib import Path
 
-import psycopg
-
-from spike01_sqlalchemy import LOCK_KEY, expect
-
-
 class Proxy:
     def __init__(self, host="postgres-target", host_port=5432):
         self.host = host
@@ -102,12 +97,17 @@ class Proxy:
 
 
 def connect(password, port=5432, host="postgres-target"):
+    import psycopg
+
     return psycopg.connect(host=host, port=port, dbname="synapsia_target", user="synapsia_writer",
                            password=password, sslmode="disable", connect_timeout=10,
                            autocommit=True, cursor_factory=psycopg.ClientCursor)
 
 
 def case(password, after_commit):
+    import psycopg
+    from spike01_sqlalchemy import LOCK_KEY, expect
+
     row_id = secrets.randbelow(2**62) + 1
     name = "spike01_wire_" + uuid.uuid4().hex
     proxy = Proxy()
