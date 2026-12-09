@@ -1,10 +1,20 @@
 using System.Text.Json;
+using System.Diagnostics;
+using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
 using Synapsia.Infrastructure.Admission;
 using Testcontainers.PostgreSql;
 using Testcontainers.RabbitMq;
+
+if (args.Length == 3 && args[0] == "--recovery-worker" && Guid.TryParse(args[2], out var workerEvent))
+    return await RecoveryWorker.Run(args[1], workerEvent);
+if (args.Length != 0)
+{
+    Console.Error.WriteLine("Arguments incorrects.");
+    return 2;
+}
 
 static void Check(bool condition, string message)
 {
@@ -128,7 +138,63 @@ try
         Check(inbox == 1 && work == 1, "Une seule entrée inbox et une seule prise en charge sont persistées");
     }
     Check(await channel.BasicGetAsync(queueName, autoAck: false, cancellationToken: timeout.Token) is null, "Aucune livraison supplémentaire");
-    Console.WriteLine("Publication et déduplication expérimentales ; récupération, concurrence et topologie produit non qualifiées.");
+    Console.WriteLine("CAS — Récupération après acquittement et interruption");
+    var recoveryId = Guid.NewGuid();
+    await using (var setup = Db())
+        await setup.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE synapsia_admission_experiment.recovery_inbox (event_id uuid PRIMARY KEY);
+            CREATE TABLE synapsia_admission_experiment.recovery_work
+                (event_id uuid PRIMARY KEY REFERENCES synapsia_admission_experiment.recovery_inbox(event_id),
+                 state text NOT NULL, generation integer NOT NULL, owner text NOT NULL);
+            """, timeout.Token);
+    var recoveryBody = JsonSerializer.SerializeToUtf8Bytes(new { eventId = recoveryId });
+    await channel.BasicPublishAsync("", queueName, true,
+        new BasicProperties { MessageId = recoveryId.ToString(), Persistent = true }, recoveryBody, timeout.Token);
+    using (var worker = new Process { StartInfo = new ProcessStartInfo("dotnet")
+    {
+        UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
+    } })
+    {
+        worker.StartInfo.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+        worker.StartInfo.ArgumentList.Add("--recovery-worker");
+        worker.StartInfo.ArgumentList.Add(queueName);
+        worker.StartInfo.ArgumentList.Add(recoveryId.ToString());
+        worker.StartInfo.Environment["SYNAPSIA_PROBE_DATABASE"] = postgres.GetConnectionString();
+        worker.StartInfo.Environment["SYNAPSIA_PROBE_BROKER"] = rabbit.GetConnectionString();
+        if (!worker.Start()) throw new InvalidOperationException("Démarrage du worker impossible");
+        var stderr = worker.StandardError.ReadToEndAsync(timeout.Token);
+        try
+        {
+            var marker = await worker.StandardOutput.ReadLineAsync(timeout.Token);
+            Check(marker == "CLAIM_COMMITTED_ACK_PROCESSED", "Prise en charge durable et acquittement traité par le broker");
+            worker.Kill(entireProcessTree: true);
+            await worker.WaitForExitAsync(timeout.Token);
+            Check(worker.HasExited, "Fin du processus worker confirmée");
+        }
+        finally
+        {
+            if (!worker.HasExited) { worker.Kill(entireProcessTree: true); await worker.WaitForExitAsync(); }
+            var error = await stderr;
+            if (!string.IsNullOrWhiteSpace(error)) Console.Error.WriteLine("Worker : " + error);
+        }
+    }
+    Check(await channel.BasicGetAsync(queueName, autoAck: false, cancellationToken: timeout.Token) is null,
+        "Aucune nouvelle livraison après l'acquittement");
+    await using (var recovery = Db())
+    {
+        var before = await recovery.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.recovery_work WHERE state = 'claimed' AND generation = 1 AND owner = 'worker'").SingleAsync(timeout.Token);
+        Check(before == 1, "Le travail pris en charge reste enregistré après la fin du worker");
+        var taken = await recovery.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.recovery_work SET state = 'recovering', generation = 2, owner = 'recovery' WHERE event_id = {recoveryId} AND state = 'claimed' AND generation = 1 AND owner = 'worker'", timeout.Token);
+        var repeated = await recovery.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.recovery_work SET state = 'recovering', generation = 2, owner = 'recovery' WHERE event_id = {recoveryId} AND state = 'claimed' AND generation = 1 AND owner = 'worker'", timeout.Token);
+        Check(taken == 1 && repeated == 0, "Le travail est repris une fois avec une nouvelle génération");
+    }
+    await using (var observer = Db())
+    {
+        var inbox = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.recovery_inbox").SingleAsync(timeout.Token);
+        var work = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.recovery_work WHERE state = 'recovering' AND generation = 2 AND owner = 'recovery'").SingleAsync(timeout.Token);
+        Check(inbox == 1 && work == 1, "Une seule entrée inbox et une seule reprise sont persistées");
+    }
+    Console.WriteLine("Récupération synthétique ; autorité cible, concurrence et protocole complet non qualifiés.");
     return 0;
 }
 catch (Exception error)
