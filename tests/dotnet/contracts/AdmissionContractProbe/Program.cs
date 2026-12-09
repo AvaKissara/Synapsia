@@ -30,6 +30,19 @@ try
         }
     }
 
+    // Test the actual values after parsing and evaluation, not only the schema verdict.
+    var composed = "\u00e9";
+    var decomposed = "e\u0301";
+    using var unicode = JsonDocument.Parse("{\"a\":\"\\u00e9\",\"b\":\"e\\u0301\"}");
+    var left = unicode.RootElement.GetProperty("a").GetString();
+    var right = unicode.RootElement.GetProperty("b").GetString();
+    if (left != composed || right != decomposed || left == right)
+    {
+        Console.Error.WriteLine("DIVERGENCE : formes Unicode après lecture");
+        return 1;
+    }
+    Console.WriteLine("OK formes Unicode distinctes après lecture JSON");
+
     if (count == 0)
     {
         Console.Error.WriteLine("ÉCHEC : aucun cas fourni.");

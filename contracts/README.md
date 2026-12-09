@@ -15,3 +15,25 @@ dotnet run --project tests/dotnet/contracts/AdmissionContractProbe/AdmissionCont
 ```
 
 Le code 0 signifie uniquement que les verdicts de ces exemples correspondent ; le code 1 signale une divergence et le code 2 une entrée invalide ou un problème d'exécution. Cet essai ne valide ni la sécurité, ni les comparaisons Unicode, ni l'équivalence avec Python ou TypeScript, ni l'admission de l'API.
+
+## Comparaison expérimentale entre langages
+
+Les trois programmes lisent les mêmes schémas et cas. Chacun vérifie aussi séparément que la lecture JSON conserve et distingue `é` et `e` suivi de l'accent combinant. Ce contrôle ne qualifie ni l'identité des octets sérialisés ni les comparaisons en base. Les sorties doivent être revues ensemble : un succès isolé ne démontre pas la conformité globale. Les schémas et exemples de cet essai ne référencent aucune ressource distante.
+
+Depuis la racine du dépôt sous Ubuntu, avec Node.js 24 et un accès aux registres, créer des environnements locaux expérimentaux :
+
+```bash
+python3 -m venv .local/contract-python
+.local/contract-python/bin/python -m pip install 'jsonschema==4.25.0'
+npm install --prefix .local/contract-node --no-save --no-package-lock ajv@8.20.0
+```
+
+Si `venv` échoue faute de `ensurepip`, installer le paquet Ubuntu `python3-venv` adapté à la version de Python avant de recommencer. Les dépendances transitives ne sont pas verrouillées ; relever leurs versions avant de considérer les résultats comme reproductibles.
+
+```bash
+.local/contract-python/bin/python tests/experimental/admission_contract_python.py
+NODE_PATH="$PWD/.local/contract-node/node_modules" node tests/experimental/admission_contract_typescript.cts
+dotnet run --project tests/dotnet/contracts/AdmissionContractProbe/AdmissionContractProbe.csproj -- contracts/schemas/experimental/admission-command-v1.schema.json contracts/examples/experimental/admission-command-v1-cases.json
+```
+
+Les trois commandes doivent afficher huit verdicts conformes et le contrôle Unicode ; un échec ou une erreur est non concluant. Le programme TypeScript expérimental utilise l'exécution native des types de Node.js 24 ; il ne représente pas encore un client TypeScript du produit. Ces tests vérifient les lectures JSON individuelles, sans simuler un échange réseau entre services.
