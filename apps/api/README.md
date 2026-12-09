@@ -16,3 +16,13 @@ Depuis un autre terminal : `curl -i http://127.0.0.1:5080/health/live`. Interrom
 Le modèle utilise un schéma PostgreSQL dédié et des fixtures à définir ; aucune migration ou création de schéma n'est fournie. Le service prend un contexte EF Core par unité de travail et verrouille le créneau avant de vérifier l'idempotence. L'approbation synthétique ne représente pas encore le cycle de vie ou les contrôles d'autorisation du produit. L'événement d'outbox ne définit pas encore une enveloppe publiable, et l'audit n'identifie pas encore un acteur. Ces éléments ne doivent pas être utilisés avec des données réelles.
 
 Le fournisseur Npgsql EF Core 10.0.0 est un candidat épinglé à des fins d'expérimentation, sans verrouillage des dépendances transitives. En cas d'erreur pendant le commit, le service propage l'erreur : le résultat reste inconnu et doit être relu avec la même clé, jamais considéré comme annulé par hypothèse. La compilation, les migrations, les fixtures et les tests PostgreSQL de concurrence, rollback et commit incertain restent à réaliser avant toute intégration à l'API.
+
+Un essai d'intégration séquentiel est préparé avec Testcontainers.PostgreSql 4.8.1. Il crée un conteneur PostgreSQL `postgres:18.4` séparé, initialise un schéma synthétique avec `EnsureCreated`, et le supprime à la fin normale. Il n'utilise pas les bases Compose existantes. Des conteneurs temporaires peuvent subsister en cas d'interruption ; Testcontainers peut également démarrer son conteneur de nettoyage. Docker et l'accès aux images et à NuGet sont nécessaires.
+
+Depuis la racine du dépôt :
+
+```bash
+dotnet run --project tests/dotnet/integration/AdmissionPostgresProbe/AdmissionPostgresProbe.csproj
+```
+
+L'essai vérifie l'admission, les lectures indépendantes, une répétition, un conflit, un refus et un rollback déclenché par une erreur SQL. Il ne teste pas la concurrence, les migrations, la perte de confirmation du commit, les droits ou l'API. Son succès ne qualifie pas le protocole complet ; la version de l'image par tag et les dépendances transitives ne sont pas verrouillées par digest.
