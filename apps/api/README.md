@@ -25,4 +25,4 @@ Depuis la racine du dépôt :
 dotnet run --project tests/dotnet/integration/AdmissionPostgresProbe/AdmissionPostgresProbe.csproj
 ```
 
-L'essai vérifie l'admission, les lectures indépendantes, une répétition, un conflit, un refus et un rollback déclenché par une erreur SQL. Il ne teste pas la concurrence, les migrations, la perte de confirmation du commit, les droits ou l'API. Son succès ne qualifie pas le protocole complet ; la version de l'image par tag et les dépendances transitives ne sont pas verrouillées par digest.
+L'essai vérifie l'admission, les lectures indépendantes, une répétition, un conflit, un refus et un rollback déclenché par une erreur SQL. Un cas de concurrence utilise une barrière d'essai et `pg_blocking_pids` pour vérifier que la seconde transaction attend la première. Il ne teste pas le rollback de la première admission concurrente, les migrations, la perte de confirmation du commit, les droits ou l'API. Son succès ne qualifie pas le protocole complet ; la version de l'image par tag et les dépendances transitives ne sont pas verrouillées par digest.
