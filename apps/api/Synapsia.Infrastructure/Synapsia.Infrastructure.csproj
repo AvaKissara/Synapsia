@@ -7,5 +7,6 @@
   <ItemGroup>
     <ProjectReference Include="../Synapsia.Application/Synapsia.Application.csproj" />
     <ProjectReference Include="../Synapsia.Domain/Synapsia.Domain.csproj" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.0" />
   </ItemGroup>
 </Project>
