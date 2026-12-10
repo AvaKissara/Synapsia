@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Npgsql;
 using RabbitMQ.Client;
 using Synapsia.Api;
 using Synapsia.Application.Admission;
@@ -195,6 +196,61 @@ try
     await using (var observer = Db())
         Check(await observer.WorkerInbox.CountAsync(timeout.Token) == 0 && await observer.WorkerClaims.CountAsync(timeout.Token) == 0,
             "Commandes refusées sans prise en charge");
+    Console.WriteLine("CAS — Commandes de prise en charge concurrentes");
+    await using (var setup = Db())
+        await setup.Database.ExecuteSqlRawAsync("""
+            CREATE FUNCTION synapsia_admission_experiment.pause_claim_test() RETURNS trigger
+            LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(7298105); RETURN NEW; END; $$;
+            CREATE TRIGGER pause_claim_test BEFORE INSERT ON synapsia_admission_experiment."WorkerInbox"
+            FOR EACH ROW EXECUTE FUNCTION synapsia_admission_experiment.pause_claim_test();
+            """, timeout.Token);
+    await using (var coordinator = new NpgsqlConnection(postgres.GetConnectionString()))
+    {
+        await coordinator.OpenAsync(timeout.Token);
+        await using (var hold = new NpgsqlCommand("SELECT pg_advisory_lock(7298105)", coordinator))
+            await hold.ExecuteNonQueryAsync(timeout.Token);
+        async Task<int> WaitForBlockedBy(int blocker, Task<HttpResponseMessage> requestTask)
+        {
+            while (true)
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                if (requestTask.IsCompleted) throw new InvalidOperationException("La commande n'a pas atteint la barrière attendue");
+                await using var query = new NpgsqlCommand("SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND @blocker = ANY(pg_blocking_pids(pid)) LIMIT 1", coordinator);
+                query.Parameters.AddWithValue("blocker", blocker);
+                var result = await query.ExecuteScalarAsync(timeout.Token);
+                if (result is int pid) return pid;
+                await Task.Delay(25, timeout.Token);
+            }
+        }
+        async Task<HttpResponseMessage> SendClaim()
+        {
+            using var message = new HttpRequestMessage(HttpMethod.Post, claimUrl) { Content = JsonContent.Create(claimRequest) };
+            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+            return await http.SendAsync(message, timeout.Token);
+        }
+        var firstClaim = SendClaim();
+        var firstPid = await WaitForBlockedBy(coordinator.ProcessID, firstClaim);
+        Check(true, "Première commande suspendue avant commit");
+        var secondClaim = SendClaim();
+        _ = await WaitForBlockedBy(firstPid, secondClaim);
+        Check(true, "Seconde commande attend le verrou de la première");
+        await using (var observer = Db())
+            Check(await observer.WorkerInbox.CountAsync(timeout.Token) == 0 && await observer.WorkerClaims.CountAsync(timeout.Token) == 0,
+                "Prise en charge non validée invisible");
+        await using (var release = new NpgsqlCommand("SELECT pg_advisory_unlock(7298105)", coordinator))
+            Check((bool)(await release.ExecuteScalarAsync(timeout.Token))!, "Barrière de prise en charge libérée");
+        using var firstResponse = await firstClaim.WaitAsync(timeout.Token);
+        using var secondResponse = await secondClaim.WaitAsync(timeout.Token);
+        using var firstResult = JsonDocument.Parse(await firstResponse.Content.ReadAsStringAsync(timeout.Token));
+        using var secondResult = JsonDocument.Parse(await secondResponse.Content.ReadAsStringAsync(timeout.Token));
+        Check(firstResponse.IsSuccessStatusCode && secondResponse.IsSuccessStatusCode
+              && firstResult.RootElement.GetProperty("status").GetString() == "created"
+              && secondResult.RootElement.GetProperty("status").GetString() == "existing",
+            "Une commande crée la prise en charge, l'autre la retrouve");
+    }
+    await using (var observer = Db())
+        Check(await observer.WorkerInbox.CountAsync(timeout.Token) == 1 && await observer.WorkerClaims.CountAsync(timeout.Token) == 1,
+            "Une seule entrée inbox et une seule prise en charge sont persistées");
     using (var worker = new Process { StartInfo = new ProcessStartInfo(args[0])
     {
         UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
