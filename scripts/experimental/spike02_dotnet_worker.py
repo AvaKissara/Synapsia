@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import urllib.request
 
 import pika
 
@@ -24,7 +25,17 @@ def main():
         if payload["eventId"] != properties.message_id or not payload["executionId"]:
             raise RuntimeError("Identité du message incohérente")
         print("DELIVERY " + json.dumps(payload, separators=(",", ":")), flush=True)
-        if sys.stdin.readline().strip() != "CLAIM_COMMITTED":
+        endpoint = os.environ.get("SYNAPSIA_PROBE_CLAIM_URL")
+        if endpoint:
+            secret = os.environ["SYNAPSIA_PROBE_WORKER_SECRET"]
+            request = urllib.request.Request(endpoint, data=json.dumps(payload).encode("utf-8"), method="POST",
+                                             headers={"Authorization": "Bearer " + secret, "Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=10) as response:
+                result = json.load(response)
+            if result.get("status") not in ("created", "existing"):
+                raise RuntimeError("Prise en charge non confirmée")
+            print("CLAIM_ACCEPTED", flush=True)
+        elif sys.stdin.readline().strip() != "CLAIM_COMMITTED":
             raise RuntimeError("Prise en charge non confirmée")
         channel.basic_ack(method.delivery_tag)
         channel.queue_declare(queue=queue, passive=True)

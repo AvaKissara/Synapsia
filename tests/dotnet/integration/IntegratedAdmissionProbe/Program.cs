@@ -1,6 +1,13 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -39,12 +46,6 @@ try
         setup.Slots.Add(new GlobalSlot { Id = 1 });
         setup.Approvals.Add(new Approval { OrganizationId = "org", Id = "approval", RevisionId = "revision" });
         await setup.SaveChangesAsync(timeout.Token);
-        await setup.Database.ExecuteSqlRawAsync("""
-            CREATE TABLE synapsia_admission_experiment.integrated_inbox (event_id uuid PRIMARY KEY);
-            CREATE TABLE synapsia_admission_experiment.integrated_work
-              (event_id uuid PRIMARY KEY REFERENCES synapsia_admission_experiment.integrated_inbox(event_id),
-               execution_id uuid NOT NULL, state text NOT NULL, generation integer NOT NULL);
-            """, timeout.Token);
     }
     var request = new AdmissionRequest("org", "request", "revision", "approval");
     AdmissionResult admission;
@@ -160,6 +161,40 @@ try
     }
     await using (var stale = Db())
         Check(!await new OutboxReservations(stale).MarkConfirmedAsync(reservation!, timeout.Token), "Ancienne génération ne peut pas finaliser après reprise");
+    var secret = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+    var apiBuilder = WebApplication.CreateSlimBuilder();
+    apiBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+    apiBuilder.Services.AddDbContext<AdmissionContext>(db => db.UseNpgsql(postgres.GetConnectionString()));
+    await using var api = apiBuilder.Build();
+    ExperimentalWorkerEndpoint.Map(api, secret);
+    await api.StartAsync(timeout.Token);
+    var address = api.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+    var claimUrl = address + "/internal/experimental/v1/claims";
+    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+    var claimRequest = new { eventId = entry.Id, executionId = entry.ExecutionId };
+    using (var denied = await http.PostAsJsonAsync(claimUrl, claimRequest, timeout.Token))
+        Check(denied.StatusCode == HttpStatusCode.Unauthorized, "Commande sans identité technique refusée");
+    using (var invalid = new HttpRequestMessage(HttpMethod.Post, claimUrl) { Content = JsonContent.Create(claimRequest) })
+    {
+        invalid.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "wrong-token");
+        using var denied = await http.SendAsync(invalid, timeout.Token);
+        Check(denied.StatusCode == HttpStatusCode.Unauthorized, "Secret incorrect refusé");
+    }
+    using (var mismatched = new HttpRequestMessage(HttpMethod.Post, claimUrl) { Content = JsonContent.Create(new { eventId = entry.Id, executionId = Guid.NewGuid() }) })
+    {
+        mismatched.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+        using var denied = await http.SendAsync(mismatched, timeout.Token);
+        Check(denied.StatusCode == HttpStatusCode.Conflict, "Événement et exécution incompatibles refusés");
+    }
+    using (var extra = new HttpRequestMessage(HttpMethod.Post, claimUrl) { Content = JsonContent.Create(new { eventId = entry.Id, executionId = entry.ExecutionId, generation = 99 }) })
+    {
+        extra.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+        using var denied = await http.SendAsync(extra, timeout.Token);
+        Check(denied.StatusCode == HttpStatusCode.BadRequest, "Le worker ne peut pas fournir une génération");
+    }
+    await using (var observer = Db())
+        Check(await observer.WorkerInbox.CountAsync(timeout.Token) == 0 && await observer.WorkerClaims.CountAsync(timeout.Token) == 0,
+            "Commandes refusées sans prise en charge");
     using (var worker = new Process { StartInfo = new ProcessStartInfo(args[0])
     {
         UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
@@ -168,6 +203,8 @@ try
         worker.StartInfo.ArgumentList.Add(args[1]);
         worker.StartInfo.ArgumentList.Add(queue);
         worker.StartInfo.Environment["SYNAPSIA_PROBE_BROKER"] = rabbit.GetConnectionString();
+        worker.StartInfo.Environment["SYNAPSIA_PROBE_CLAIM_URL"] = claimUrl;
+        worker.StartInfo.Environment["SYNAPSIA_PROBE_WORKER_SECRET"] = secret;
         if (!worker.Start()) throw new InvalidOperationException("Démarrage du worker impossible");
         var stderr = worker.StandardError.ReadToEndAsync(timeout.Token);
         try
@@ -177,16 +214,10 @@ try
             using (var delivery = JsonDocument.Parse(line[9..]))
                 Check(delivery.RootElement.GetProperty("eventId").GetGuid() == entry.Id && delivery.RootElement.GetProperty("executionId").GetGuid() == admission.ExecutionId,
                     "Worker Python reçoit les identités de l'admission");
-            // This local pipe simulates a command boundary. The worker has no internal database credentials.
-            await using (var controller = Db())
-            await using (var transaction = await controller.Database.BeginTransactionAsync(timeout.Token))
-            {
-                await controller.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO synapsia_admission_experiment.integrated_inbox VALUES ({entry.Id})", timeout.Token);
-                await controller.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO synapsia_admission_experiment.integrated_work VALUES ({entry.Id}, {entry.ExecutionId}, 'claimed', 1)", timeout.Token);
-                await transaction.CommitAsync(timeout.Token);
-            }
-            await worker.StandardInput.WriteLineAsync("CLAIM_COMMITTED".AsMemory(), timeout.Token);
-            await worker.StandardInput.FlushAsync(timeout.Token);
+            Check(await worker.StandardOutput.ReadLineAsync(timeout.Token) == "CLAIM_ACCEPTED", "Prise en charge acceptée par l'API interne");
+            await using (var observer = Db())
+                Check(await observer.WorkerInbox.CountAsync(timeout.Token) == 1 && await observer.WorkerClaims.CountAsync(timeout.Token) == 1,
+                    "Inbox et prise en charge visibles indépendamment");
             Check(await worker.StandardOutput.ReadLineAsync(timeout.Token) == "ACK_PROCESSED", "Prise en charge durable avant acquittement traité");
             worker.Kill(entireProcessTree: true);
             await worker.WaitForExitAsync(timeout.Token);
@@ -203,25 +234,29 @@ try
     Check(duplicate is not null && duplicate.BasicProperties.MessageId == entry.Id.ToString(), "La republication conserve l'identifiant");
     using (var duplicateBody = JsonDocument.Parse(duplicate!.Body))
         Check(duplicateBody.RootElement.GetProperty("eventId").GetGuid() == entry.Id && duplicateBody.RootElement.GetProperty("executionId").GetGuid() == entry.ExecutionId, "Contenu de la seconde livraison conforme");
-    await using (var dedupe = Db())
+    using (var retry = new HttpRequestMessage(HttpMethod.Post, claimUrl) { Content = JsonContent.Create(claimRequest) })
     {
-        var inserted = await dedupe.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO synapsia_admission_experiment.integrated_inbox VALUES ({entry.Id}) ON CONFLICT DO NOTHING", timeout.Token);
-        Check(inserted == 0, "La seconde livraison est dédupliquée après prise en charge durable");
+        retry.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+        using var response = await http.SendAsync(retry, timeout.Token);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
+        Check(response.IsSuccessStatusCode && json.RootElement.GetProperty("status").GetString() == "existing",
+            "La commande répétée retrouve la prise en charge durable");
     }
     await channel.BasicAckAsync(duplicate!.DeliveryTag, multiple: false, cancellationToken: timeout.Token);
     Check(await channel.BasicGetAsync(queue, autoAck: false, cancellationToken: timeout.Token) is null, "Aucune livraison supplémentaire");
     await using (var recovery = Db())
     {
-        var count = await recovery.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.integrated_work SET state = 'recovering', generation = 2 WHERE event_id = {entry.Id} AND execution_id = {entry.ExecutionId} AND state = 'claimed' AND generation = 1", timeout.Token);
-        var repeat = await recovery.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.integrated_work SET state = 'recovering', generation = 2 WHERE event_id = {entry.Id} AND execution_id = {entry.ExecutionId} AND state = 'claimed' AND generation = 1", timeout.Token);
+        var count = await recovery.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1).ExecuteUpdateAsync(s => s.SetProperty(x => x.State, "recovering").SetProperty(x => x.Generation, 2), timeout.Token);
+        var repeat = await recovery.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1).ExecuteUpdateAsync(s => s.SetProperty(x => x.State, "recovering").SetProperty(x => x.Generation, 2), timeout.Token);
         Check(count == 1 && repeat == 0, "Reprise durable unique après fin confirmée");
     }
     await using (var observer = Db())
     {
-        var inbox = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.integrated_inbox").SingleAsync(timeout.Token);
-        var work = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.integrated_work WHERE state = 'recovering' AND generation = 2").SingleAsync(timeout.Token);
+        var inbox = await observer.WorkerInbox.CountAsync(timeout.Token);
+        var work = await observer.WorkerClaims.CountAsync(x => x.State == "recovering" && x.Generation == 2, timeout.Token);
         Check(inbox == 1 && work == 1, "Une seule entrée inbox et une seule reprise persistées");
     }
+    await api.StopAsync(timeout.Token);
     Console.WriteLine("Parcours intégré synthétique ; relais, API, autorité cible et récupération produit non qualifiés.");
     return 0;
 }

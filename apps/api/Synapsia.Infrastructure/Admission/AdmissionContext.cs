@@ -10,6 +10,8 @@ public sealed class AdmissionContext(DbContextOptions<AdmissionContext> options)
     public DbSet<Execution> Executions => Set<Execution>();
     public DbSet<OutboxEvent> Outbox => Set<OutboxEvent>();
     public DbSet<AdmissionAudit> Audit => Set<AdmissionAudit>();
+    public DbSet<WorkerInboxEntry> WorkerInbox => Set<WorkerInboxEntry>();
+    public DbSet<WorkerClaim> WorkerClaims => Set<WorkerClaim>();
 
     protected override void OnModelCreating(ModelBuilder model)
     {
@@ -24,7 +26,24 @@ public sealed class AdmissionContext(DbContextOptions<AdmissionContext> options)
         model.Entity<OutboxEvent>().HasIndex(x => x.ExecutionId).IsUnique();
         model.Entity<AdmissionAudit>().HasKey(x => x.Id);
         model.Entity<AdmissionAudit>().HasIndex(x => x.ExecutionId).IsUnique();
+        model.Entity<WorkerInboxEntry>().HasKey(x => x.EventId);
+        model.Entity<WorkerClaim>().HasKey(x => x.EventId);
+        model.Entity<WorkerClaim>().HasIndex(x => x.ExecutionId).IsUnique();
     }
+}
+
+public sealed class WorkerInboxEntry
+{
+    public Guid EventId { get; set; }
+    public Guid ExecutionId { get; set; }
+}
+
+public sealed class WorkerClaim
+{
+    public Guid EventId { get; set; }
+    public Guid ExecutionId { get; set; }
+    public string State { get; set; } = "claimed";
+    public long Generation { get; set; } = 1;
 }
 
 public sealed class Approval

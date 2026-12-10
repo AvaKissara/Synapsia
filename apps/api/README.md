@@ -1,6 +1,6 @@
 # Socle initial .NET
 
-Le seul endpoint `/health/live` indique que le processus répond ; il ne vérifie ni PostgreSQL, ni RabbitMQ, ni l'aptitude à traiter une admission. Un service et un modèle d'admission expérimentaux sont préparés dans Application et Infrastructure, mais ne sont pas reliés à l'API. Il n'existe pas encore de contrat HTTP d'admission, de mécanisme d'autorisation ni de service de récupération.
+Le endpoint `/health/live` indique que le processus répond ; il ne vérifie ni PostgreSQL, ni RabbitMQ, ni l'aptitude à traiter une admission. Un service et un modèle d'admission expérimentaux sont préparés dans Application et Infrastructure, mais ne sont pas reliés à une route d'admission. Une commande interne expérimentale de prise en charge est désactivée par défaut ; le mécanisme d'identité produit et le service de récupération restent à concevoir.
 
 Avec le SDK .NET 10 installé, depuis la racine du dépôt :
 
@@ -59,7 +59,7 @@ Une extension expérimentale prépare aussi une table de réservations synthéti
 
 ## Parcours intégré .NET / Python expérimental
 
-Le programme `IntegratedAdmissionProbe` prépare une première chaîne sur deux conteneurs temporaires : admission par le service .NET réel, lecture de son événement outbox, publication confirmée, réception par un processus Python distinct, persistance synthétique de la prise en charge par le processus .NET, acquittement puis interruption et reprise simulée. La communication par entrée/sortie standard simule la commande du worker vers le Control Plane : elle ne constitue pas une API HTTP ni une identité technique. Le worker Python ne reçoit aucune connexion PostgreSQL. Aucun accès cible n'est effectué.
+Le programme `IntegratedAdmissionProbe` prépare une première chaîne sur deux conteneurs temporaires : admission par le service .NET, publication, réception par un processus Python distinct, commande HTTP locale de prise en charge, acquittement puis interruption et reprise simulée. Le worker Python ne reçoit aucune connexion PostgreSQL. Aucun accès cible n'est effectué.
 
 Avec un environnement virtuel Python préalablement créé et l'accès à NuGet et aux images Docker :
 
@@ -72,9 +72,15 @@ Une extension expérimentale prépare des réservations directement sur l'outbox
 
 Un cas intercepte la confirmation d'un relais en processus distinct, confirme sa fin, puis remet en attente l'événement réel de l'admission et le réserve en génération 2. Il vérifie le refus de l'ancienne génération et la déduplication des deux livraisons. Son succès au commit `3a55a48` a été rapporté sur Nyx ; la remise en attente reste orchestrée par le test, pas par un service de récupération du produit.
 
-Le parcours intégré prépare désormais la republication en génération 2 via `ExperimentalOutboxRelay` hébergé avant la livraison au worker Python. L'arrêt de l'ancien relais et la remise en attente restent explicitement orchestrés par le test ; la prise en charge du worker utilise toujours une communication locale simulée. La compilation a réussi localement ; l'exécution complète sur conteneurs reste à réaliser. La restauration du projet de test a signalé deux avertissements de sécurité élevés sur la dépendance transitive `SSH.NET` 2024.2.0 : leur résolution reste à examiner avant qualification.
+Le parcours intégré republie en génération 2 via `ExperimentalOutboxRelay` hébergé avant la livraison au worker Python. Son succès au commit `896d6b3` a été rapporté sur Nyx. L'extension HTTP locale reste à exécuter ; l'arrêt de l'ancien relais et la remise en attente sont orchestrés par le test. La restauration du projet de test a signalé deux avertissements de sécurité élevés sur la dépendance transitive `SSH.NET` 2024.2.0 : leur résolution reste à examiner avant qualification.
 
-Ce parcours n'utilise pas encore le `BackgroundService` préparé ci-dessous, le protocole de fencing cible ou la reprise produit. Les versions transitives et les images ne sont pas verrouillées ; cette extension reste à compiler et exécuter. Son succès éventuel ne qualifie pas le Walking Skeleton complet.
+Ce parcours n'implémente pas le protocole de fencing cible ou la reprise produit. Les versions transitives et les images ne sont pas verrouillées ; cette extension reste à compiler et exécuter. Son succès éventuel ne qualifie pas le Walking Skeleton complet.
+
+## Commande interne expérimentale
+
+La route `POST /internal/experimental/v1/claims` est désactivée par défaut. Son activation exige `ExperimentalWorker:Enabled`, `ExperimentalWorker:Postgres` et un secret `ExperimentalWorker:Secret` d'au moins 32 octets UTF-8. Si le relais est également activé, leurs configurations de base interne doivent être identiques. La route exige une connexion issue de la boucle locale et un jeton Bearer ; elle refuse les corps supérieurs à 4 096 octets, les propriétés inconnues ou répétées et toute génération fournie par le worker. Le secret doit être injecté de manière protégée, hors dépôt et logs.
+
+La commande vérifie l'identité de l'événement et de l'exécution, sérialise les demandes sur la ligne outbox et persiste inbox et prise en charge ensemble. Une répétition identique retrouve la prise en charge existante. Cette autorisation expérimentale locale n'accorde aucun droit d'écriture cible ; les états terminaux, révocation, rotation, permissions complètes, reprise réelle et fencing ne sont pas implémentés. Ne pas utiliser avec des données réelles ou exposer au réseau. Une migration sera nécessaire pour une base persistante ; l'essai crée une base temporaire neuve.
 
 ## Relais hébergé expérimental
 
