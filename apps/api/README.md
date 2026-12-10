@@ -82,7 +82,15 @@ La route `POST /internal/experimental/v1/claims` est désactivée par défaut. S
 
 La commande vérifie l'identité de l'événement et de l'exécution, sérialise les demandes sur la ligne outbox et persiste inbox et prise en charge ensemble. Une répétition identique retrouve la prise en charge existante. Cette autorisation expérimentale locale n'accorde aucun droit d'écriture cible ; les états terminaux, révocation, rotation, permissions complètes, reprise réelle et fencing ne sont pas implémentés. Ne pas utiliser avec des données réelles ou exposer au réseau. Une migration sera nécessaire pour une base persistante ; l'essai crée une base temporaire neuve.
 
-Le parcours HTTP au commit `7a9b157` a été rapporté réussi sur Nyx ; ses journaux complets ne sont pas conservés ici. Une extension préparée suspend la première commande HTTP avant commit et observe via PostgreSQL l'attente de la seconde sur le verrou outbox. Elle vérifie l'invisibilité des écritures non validées et une seule prise en charge persistée. Cette extension reste à exécuter ; les interruptions autour du commit et de l'acquittement restent à qualifier pour cette commande.
+Le parcours HTTP au commit `7a9b157` a été rapporté réussi sur Nyx ; ses journaux complets ne sont pas conservés ici. Une extension suspend la première commande HTTP avant commit et observe via PostgreSQL l'attente de la seconde sur le verrou outbox. Elle vérifie l'invisibilité des écritures non validées et une seule prise en charge persistée ; les interruptions autour du commit et de l'acquittement restent à qualifier pour cette commande.
+
+L'extension concurrente au commit `efec23c` a ensuite été rapportée réussie sur Nyx. Un essai distinct est préparé pour interrompre le worker Python avant la commande HTTP, puis après confirmation de la commande et avant acquittement. Il vérifie la redélivrance et une prise en charge unique dans les deux cas, avec conteneurs temporaires :
+
+```bash
+dotnet run --project tests/dotnet/integration/WorkerRedeliveryProbe/WorkerRedeliveryProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_dotnet_worker.py
+```
+
+Cet essai ne coupe pas la connexion pendant le commit de prise en charge et ne teste pas la perte de la réponse HTTP. La compilation a réussi ; l'exécution reste à réaliser. Les avertissements `SSH.NET` restent à traiter.
 
 ## Relais hébergé expérimental
 

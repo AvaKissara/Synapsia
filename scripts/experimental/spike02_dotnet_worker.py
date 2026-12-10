@@ -25,6 +25,10 @@ def main():
         if payload["eventId"] != properties.message_id or not payload["executionId"]:
             raise RuntimeError("Identité du message incohérente")
         print("DELIVERY " + json.dumps(payload, separators=(",", ":")), flush=True)
+        if os.environ.get("SYNAPSIA_PROBE_BARRIER") == "before_claim":
+            print("READY_BEFORE_CLAIM", flush=True)
+            sys.stdin.readline()
+            raise RuntimeError("Interruption attendue avant commande")
         endpoint = os.environ.get("SYNAPSIA_PROBE_CLAIM_URL")
         if endpoint:
             secret = os.environ["SYNAPSIA_PROBE_WORKER_SECRET"]
@@ -37,6 +41,10 @@ def main():
             print("CLAIM_ACCEPTED", flush=True)
         elif sys.stdin.readline().strip() != "CLAIM_COMMITTED":
             raise RuntimeError("Prise en charge non confirmée")
+        if os.environ.get("SYNAPSIA_PROBE_BARRIER") == "before_ack":
+            print("READY_BEFORE_ACK", flush=True)
+            sys.stdin.readline()
+            raise RuntimeError("Interruption attendue avant acquittement")
         channel.basic_ack(method.delivery_tag)
         channel.queue_declare(queue=queue, passive=True)
         print("ACK_PROCESSED", flush=True)
