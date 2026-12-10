@@ -2,7 +2,10 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using RabbitMQ.Client;
+using Synapsia.Api;
 using Synapsia.Application.Admission;
 using Synapsia.Infrastructure.Admission;
 using Testcontainers.PostgreSql;
@@ -85,7 +88,6 @@ try
         Check(!await new OutboxReservations(competitor).MarkConfirmedAsync(reservation! with { Owner = "relay-b" }, timeout.Token),
             "Un autre propriétaire ne peut pas finaliser la réservation");
     }
-    var body = JsonSerializer.SerializeToUtf8Bytes(new { eventId = entry.Id, executionId = entry.ExecutionId });
     Console.WriteLine("CAS — Confirmation perdue sur l'outbox de l'admission");
     using (var interrupted = new Process { StartInfo = new ProcessStartInfo("dotnet")
     {
@@ -122,18 +124,42 @@ try
     }
     await using (var recovery = Db())
         Check(await new OutboxReservations(recovery).RequeueAfterConfirmedOwnerExitAsync(reservation!, timeout.Token), "Réservation récupérable après fin confirmée");
-    OutboxReservation? resumed;
-    await using (var recovery = Db())
-        resumed = await new OutboxReservations(recovery).TryReserveAsync(entry.Id, "relay-b", timeout.Token);
-    Check(resumed is not null && resumed.Generation == 2, "Nouvelle génération réservée");
     await using (var stale = Db())
-        Check(!await new OutboxReservations(stale).MarkConfirmedAsync(reservation!, timeout.Token), "Ancienne génération refusée");
-    await channel.BasicPublishAsync("", queue, true, new BasicProperties { MessageId = entry.Id.ToString(), Persistent = true }, body, timeout.Token);
-    await using (var relay = Db())
+        Check(!await new OutboxReservations(stale).MarkConfirmedAsync(reservation!, timeout.Token), "Ancienne réservation refusée après remise en attente");
+
+    using (var host = Host.CreateDefaultBuilder().ConfigureServices((_, services) =>
     {
-        var updated = await new OutboxReservations(relay).MarkConfirmedAsync(resumed!, timeout.Token);
-        Check(updated, "Publication de l'événement réservé confirmée et enregistrée");
+        services.AddDbContext<AdmissionContext>(db => db.UseNpgsql(postgres.GetConnectionString()));
+        services.AddSingleton(new ExperimentalRelaySettings(rabbit.GetConnectionString(), queue));
+        services.AddHostedService<ExperimentalOutboxRelay>();
+    }).Build())
+    {
+        await host.StartAsync(timeout.Token);
+        try
+        {
+            while (true)
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                await using var observer = Db();
+                var current = await observer.Outbox.AsNoTracking().SingleAsync(x => x.Id == entry.Id, timeout.Token);
+                if (current.Status == "confirmed")
+                {
+                    Check(current.RelayGeneration == 2 && current.RelayOwner is not null && current.RelayOwner != reservation!.Owner,
+                        "Relais hébergé : nouvelle génération confirmée");
+                    break;
+                }
+                await Task.Delay(100, timeout.Token);
+            }
+        }
+        finally
+        {
+            using var stopTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await host.StopAsync(stopTimeout.Token);
+        }
+        Check(true, "Relais hébergé arrêté après publication");
     }
+    await using (var stale = Db())
+        Check(!await new OutboxReservations(stale).MarkConfirmedAsync(reservation!, timeout.Token), "Ancienne génération ne peut pas finaliser après reprise");
     using (var worker = new Process { StartInfo = new ProcessStartInfo(args[0])
     {
         UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
