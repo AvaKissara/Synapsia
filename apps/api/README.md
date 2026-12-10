@@ -90,7 +90,15 @@ L'extension concurrente au commit `efec23c` a ensuite été rapportée réussie 
 dotnet run --project tests/dotnet/integration/WorkerRedeliveryProbe/WorkerRedeliveryProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_dotnet_worker.py
 ```
 
-Les deux premiers cas ont été rapportés réussis sur Nyx au commit `f02244e`. Une extension prépare l'interception de la réponse HTTP 200 après commit et la vérification d'une redélivrance retrouvant la prise en charge. La compilation a réussi ; l'exécution de ce nouveau cas reste à réaliser. L'essai ne coupe pas la connexion PostgreSQL pendant le commit. Les avertissements `SSH.NET` restent à traiter.
+Les deux premiers cas ont été rapportés réussis sur Nyx au commit `f02244e`. Une extension intercepte la réponse HTTP 200 après commit et vérifie une redélivrance retrouvant la prise en charge ; elle ne coupe pas la connexion PostgreSQL pendant le commit. Les avertissements `SSH.NET` restent à traiter.
+
+Le cas de réponse HTTP perdue a été rapporté réussi sur Nyx au commit `cddec6c`. Un autre essai préparé vise les frontières PostgreSQL de la commande de prise en charge elle-même : fermeture du canal avant envoi du commit puis interception de sa réponse. La répétition passe par une nouvelle API et une connexion directe ; inbox et prise en charge sont relues indépendamment. Il utilise un conteneur PostgreSQL temporaire et un proxy local sans TLS, uniquement pour le test :
+
+```bash
+dotnet run --project tests/dotnet/integration/WorkerClaimCommitLossProbe/WorkerClaimCommitLossProbe.csproj -- scripts/experimental/spike02_proxy_control.py
+```
+
+Ce nouveau test reste à exécuter. Il ne couvre ni RabbitMQ ni un worker Python réel ; la redélivrance après perte HTTP est couverte séparément. Les deux expériences ne prouvent pas ensemble la qualification complète du protocole.
 
 ## Relais hébergé expérimental
 
