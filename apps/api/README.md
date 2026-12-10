@@ -86,4 +86,4 @@ Un essai séparé initialise des conteneurs temporaires, admet un événement, d
 dotnet run --project tests/dotnet/integration/HostedOutboxProbe/HostedOutboxProbe.csproj
 ```
 
-Cet essai est préparé mais pas encore compilé ni exécuté. Il ne prouve pas l'absence de doublons après panne, le traitement des retours sans route, la reprise des réservations abandonnées ou le fencing cible. Images par tag et dépendances transitives restent à verrouiller.
+Le chemin nominal a été rapporté réussi sur Nyx au commit `6e806c4` ; les journaux complets ne sont pas conservés ici. Une extension préparée teste le non-routage et l'interception d'une confirmation, puis arrête explicitement le service hébergé avant de reprendre sa réservation en génération suivante. La republication est orchestrée par le test : elle ne démontre ni reprise automatique ni déduplication du produit. L'extension reste à compiler et exécuter. Le fencing cible, les images par digest et les dépendances transitives restent à qualifier.

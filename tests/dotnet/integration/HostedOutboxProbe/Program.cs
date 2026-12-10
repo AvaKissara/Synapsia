@@ -77,7 +77,11 @@ try
         await host.StopAsync(stopTimeout.Token);
     }
     Check(await channel.BasicGetAsync(queue, autoAck: false, cancellationToken: timeout.Token) is null, "Service arrêté sans livraison supplémentaire");
-    Console.WriteLine("Relais hébergé expérimental ; pannes, récupération et sécurité produit non qualifiées.");
+    Console.WriteLine("CAS — Message non routé et reprise explicite");
+    await FailureProbe.Run(postgres.GetConnectionString(), rabbit.GetConnectionString(), queue, channel, false, timeout.Token);
+    Console.WriteLine("CAS — Confirmation perdue et reprise explicite");
+    await FailureProbe.Run(postgres.GetConnectionString(), rabbit.GetConnectionString(), queue, channel, true, timeout.Token);
+    Console.WriteLine("Relais hébergé expérimental ; déduplication, récupération automatique et sécurité produit non qualifiées.");
     return 0;
 }
 catch (Exception error)
