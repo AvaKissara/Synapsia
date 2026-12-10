@@ -41,7 +41,8 @@ try
         setup.Slots.Add(new GlobalSlot { Id = 1 });
         setup.Approvals.AddRange(
             new Approval { OrganizationId = "org", Id = "approval-before", RevisionId = "revision-before" },
-            new Approval { OrganizationId = "org", Id = "approval-after", RevisionId = "revision-after" });
+            new Approval { OrganizationId = "org", Id = "approval-after", RevisionId = "revision-after" },
+            new Approval { OrganizationId = "org", Id = "approval-response", RevisionId = "revision-response" });
         await setup.SaveChangesAsync(timeout.Token);
     }
     var secret = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
@@ -59,11 +60,13 @@ try
     var queue = "synapsia.redelivery." + Guid.NewGuid().ToString("N");
     await channel.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false, cancellationToken: timeout.Token);
 
-    foreach (var afterClaim in new[] { false, true })
+    foreach (var mode in new[] { "before", "after", "response" })
     {
-        var suffix = afterClaim ? "after" : "before";
-        Console.WriteLine(afterClaim ? "CAS — Commit confirmé, interruption avant acquittement" : "CAS — Interruption avant commande de prise en charge");
-        if (afterClaim)
+        var afterClaim = mode != "before";
+        var responseLost = mode == "response";
+        var suffix = mode;
+        Console.WriteLine(responseLost ? "CAS — Réponse HTTP perdue après commit" : afterClaim ? "CAS — Commit confirmé, interruption avant acquittement" : "CAS — Interruption avant commande de prise en charge");
+        if (mode != "before")
         {
             await using var reset = Db();
             var slot = await reset.Slots.SingleAsync(timeout.Token);
@@ -77,6 +80,7 @@ try
         await using (var db = Db()) entry = await db.Outbox.AsNoTracking().SingleAsync(x => x.ExecutionId == admission.ExecutionId, timeout.Token);
         var body = JsonSerializer.SerializeToUtf8Bytes(new { eventId = entry.Id, executionId = entry.ExecutionId });
         await channel.BasicPublishAsync("", queue, true, new BasicProperties { MessageId = entry.Id.ToString(), Persistent = true }, body, timeout.Token);
+        await using var proxy = responseLost ? new HttpResponseLossProxy(new Uri(claimUrl).Port) : null;
         using (var worker = new Process { StartInfo = new ProcessStartInfo(args[0])
         {
             UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
@@ -85,9 +89,10 @@ try
             worker.StartInfo.ArgumentList.Add(args[1]);
             worker.StartInfo.ArgumentList.Add(queue);
             worker.StartInfo.Environment["SYNAPSIA_PROBE_BROKER"] = rabbit.GetConnectionString();
-            worker.StartInfo.Environment["SYNAPSIA_PROBE_CLAIM_URL"] = claimUrl;
+            worker.StartInfo.Environment["SYNAPSIA_PROBE_CLAIM_URL"] = responseLost
+                ? new UriBuilder(claimUrl) { Port = proxy!.Port }.Uri.ToString() : claimUrl;
             worker.StartInfo.Environment["SYNAPSIA_PROBE_WORKER_SECRET"] = secret;
-            worker.StartInfo.Environment["SYNAPSIA_PROBE_BARRIER"] = afterClaim ? "before_ack" : "before_claim";
+            worker.StartInfo.Environment["SYNAPSIA_PROBE_BARRIER"] = responseLost ? "" : afterClaim ? "before_ack" : "before_claim";
             if (!worker.Start()) throw new InvalidOperationException("Démarrage du worker impossible");
             var stderr = worker.StandardError.ReadToEndAsync(timeout.Token);
             try
@@ -97,16 +102,27 @@ try
                 using (var delivery = JsonDocument.Parse(line[9..]))
                     Check(delivery.RootElement.GetProperty("eventId").GetGuid() == entry.Id && delivery.RootElement.GetProperty("executionId").GetGuid() == entry.ExecutionId,
                         "Identités de la livraison vérifiées");
-                if (afterClaim) Check(await worker.StandardOutput.ReadLineAsync(timeout.Token) == "CLAIM_ACCEPTED", "Commande HTTP confirmée au worker");
-                Check(await worker.StandardOutput.ReadLineAsync(timeout.Token) == (afterClaim ? "READY_BEFORE_ACK" : "READY_BEFORE_CLAIM"), "Barrière du worker atteinte");
+                if (responseLost)
+                {
+                    await proxy!.Intercepted.WaitAsync(timeout.Token);
+                    Check(true, "Réponse HTTP 200 interceptée avant réception par le worker");
+                    await worker.WaitForExitAsync(timeout.Token);
+                    Check(worker.ExitCode != 0, "Worker terminé sans confirmation ni acquittement");
+                    var remaining = await worker.StandardOutput.ReadToEndAsync(timeout.Token);
+                    Check(!remaining.Contains("CLAIM_ACCEPTED", StringComparison.Ordinal) && !remaining.Contains("ACK_PROCESSED", StringComparison.Ordinal), "Aucune confirmation ou acquittement signalé");
+                }
+                else
+                {
+                    if (afterClaim) Check(await worker.StandardOutput.ReadLineAsync(timeout.Token) == "CLAIM_ACCEPTED", "Commande HTTP confirmée au worker");
+                    Check(await worker.StandardOutput.ReadLineAsync(timeout.Token) == (afterClaim ? "READY_BEFORE_ACK" : "READY_BEFORE_CLAIM"), "Barrière du worker atteinte");
+                }
                 await using (var observer = Db())
                 {
                     var inbox = await observer.WorkerInbox.CountAsync(x => x.EventId == entry.Id, timeout.Token);
                     var work = await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id, timeout.Token);
                     Check(inbox == (afterClaim ? 1 : 0) && work == inbox, "État durable conforme à la frontière observée");
                 }
-                worker.Kill(entireProcessTree: true);
-                await worker.WaitForExitAsync(timeout.Token);
+                if (!worker.HasExited) { worker.Kill(entireProcessTree: true); await worker.WaitForExitAsync(timeout.Token); }
                 Check(worker.HasExited, "Fin du worker confirmée avant acquittement");
             }
             finally

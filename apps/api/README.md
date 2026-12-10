@@ -90,7 +90,7 @@ L'extension concurrente au commit `efec23c` a ensuite été rapportée réussie 
 dotnet run --project tests/dotnet/integration/WorkerRedeliveryProbe/WorkerRedeliveryProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_dotnet_worker.py
 ```
 
-Cet essai ne coupe pas la connexion pendant le commit de prise en charge et ne teste pas la perte de la réponse HTTP. La compilation a réussi ; l'exécution reste à réaliser. Les avertissements `SSH.NET` restent à traiter.
+Les deux premiers cas ont été rapportés réussis sur Nyx au commit `f02244e`. Une extension prépare l'interception de la réponse HTTP 200 après commit et la vérification d'une redélivrance retrouvant la prise en charge. La compilation a réussi ; l'exécution de ce nouveau cas reste à réaliser. L'essai ne coupe pas la connexion PostgreSQL pendant le commit. Les avertissements `SSH.NET` restent à traiter.
 
 ## Relais hébergé expérimental
 
