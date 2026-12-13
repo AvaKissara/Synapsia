@@ -692,104 +692,114 @@ try
                     }
                     baseGeneration += responseLost ? 2 : 1;
                 }
-                Console.WriteLine("CAS — Réponse du commit cible perdue après transfert");
-                var targetEffectId = Guid.NewGuid();
-                await using (var intentDb = Db())
+                foreach (var targetResponseLost in new[] { false, true })
                 {
-                    var added = await intentDb.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO synapsia_admission_experiment.synthetic_target_intent(effect_id, execution_id) VALUES ({targetEffectId}, {entry.ExecutionId})", timeout.Token);
-                    Check(added == 1, "L'intention synthétique est persistée avant écriture cible");
-                }
-                using var targetProxy = new Process { StartInfo = new ProcessStartInfo(args[0])
-                {
-                    UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
-                } };
-                targetProxy.StartInfo.ArgumentList.Add(args[2]);
-                targetProxy.StartInfo.ArgumentList.Add("--host"); targetProxy.StartInfo.ArgumentList.Add(targetConnection.Host!);
-                targetProxy.StartInfo.ArgumentList.Add("--port"); targetProxy.StartInfo.ArgumentList.Add(targetConnection.Port.ToString());
-                if (!targetProxy.Start()) throw new InvalidOperationException("Démarrage du proxy cible impossible");
-                var targetProxyError = targetProxy.StandardError.ReadToEndAsync(timeout.Token);
-                try
-                {
-                    var readyTarget = await targetProxy.StandardOutput.ReadLineAsync(timeout.Token);
-                    if (readyTarget is null || !readyTarget.StartsWith("READY ", StringComparison.Ordinal) || !int.TryParse(readyTarget[6..], out var targetProxyPort))
-                        throw new InvalidOperationException("Proxy cible non prêt : " + readyTarget);
-                    async Task<string?> TargetProxyCommand(string command)
-                    {
-                        await targetProxy.StandardInput.WriteLineAsync(command.AsMemory(), timeout.Token);
-                        await targetProxy.StandardInput.FlushAsync(timeout.Token);
-                        return await targetProxy.StandardOutput.ReadLineAsync(timeout.Token);
-                    }
-                    var proxiedTarget = new NpgsqlConnectionStringBuilder(targetConnection.ConnectionString) { Host = "127.0.0.1", Port = targetProxyPort, SslMode = SslMode.Disable, Pooling = false };
-                    await using (var uncertainTarget = new NpgsqlConnection(proxiedTarget.ConnectionString))
-                    {
-                        await uncertainTarget.OpenAsync(timeout.Token);
-                        await using (var acquire = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", uncertainTarget))
-                            Check((bool)(await acquire.ExecuteScalarAsync(timeout.Token))!, "Le participant détient le verrou cible après transfert");
-                        await using (var authority = Db())
-                            Check(await authority.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "recovering" && x.Generation == baseGeneration, timeout.Token) == 1,
-                                "La génération courante est vérifiée sous verrou cible");
-                        await using var targetTx = await uncertainTarget.BeginTransactionAsync(timeout.Token);
-                        await using (var insert = new NpgsqlCommand("INSERT INTO public.synthetic_recovery_effects (event_id, execution_id) VALUES (@event, @execution)", uncertainTarget, targetTx))
-                        {
-                            insert.Parameters.AddWithValue("event", targetEffectId);
-                            insert.Parameters.AddWithValue("execution", entry.ExecutionId);
-                            await insert.ExecuteNonQueryAsync(timeout.Token);
-                        }
-                        await using (var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event", targetObserver))
-                        {
-                            count.Parameters.AddWithValue("event", targetEffectId);
-                            Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == 0, "L'écriture cible non validée reste invisible");
-                        }
-                        Check(await TargetProxyCommand("ARM") == "ARMED", "Le proxy cible est prêt à intercepter le commit");
-                        var commitFailed = false;
-                        try { await targetTx.CommitAsync(timeout.Token); }
-                        catch (NpgsqlException) { commitFailed = true; }
-                        catch (InvalidOperationException) { commitFailed = true; }
-                        Check(commitFailed, "Le participant ne reçoit aucune confirmation du commit cible");
-                        Check(await TargetProxyCommand("WAIT") == "COMMIT_RESPONSE_INTERCEPTED", "La réponse COMMIT de la cible est interceptée");
-                    }
+                    Console.WriteLine(targetResponseLost ? "CAS — Réponse du commit cible perdue après transfert" : "CAS — Coupure avant commit cible après transfert");
+                    var targetEffectId = Guid.NewGuid();
+                    var disposition = targetResponseLost ? "present_conforme_origine_incertaine" : "absent";
                     await using (var intentDb = Db())
                     {
-                        var pending = await intentDb.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.synthetic_target_intent WHERE effect_id = {0} AND disposition IS NULL AND checkpoint = false", targetEffectId).SingleAsync(timeout.Token);
-                        Check(pending == 1, "L'intention reste sans disposition ni checkpoint");
+                        var added = await intentDb.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO synapsia_admission_experiment.synthetic_target_intent(effect_id, execution_id) VALUES ({targetEffectId}, {entry.ExecutionId})", timeout.Token);
+                        Check(added == 1, "L'intention synthétique est persistée avant écriture cible");
                     }
-                    await using (var resolver = new NpgsqlConnection(targetConnection.ConnectionString))
+                    using var targetProxy = new Process { StartInfo = new ProcessStartInfo(args[0])
                     {
-                        await resolver.OpenAsync(timeout.Token);
-                        await using (var acquire = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", resolver))
-                            Check((bool)(await acquire.ExecuteScalarAsync(timeout.Token))!, "La résolution acquiert le verrou cible");
-                        await using (var read = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event AND execution_id = @execution", resolver))
+                        UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+                    } };
+                    targetProxy.StartInfo.ArgumentList.Add(args[2]);
+                    targetProxy.StartInfo.ArgumentList.Add("--host"); targetProxy.StartInfo.ArgumentList.Add(targetConnection.Host!);
+                    targetProxy.StartInfo.ArgumentList.Add("--port"); targetProxy.StartInfo.ArgumentList.Add(targetConnection.Port.ToString());
+                    if (!targetProxy.Start()) throw new InvalidOperationException("Démarrage du proxy cible impossible");
+                    var targetProxyError = targetProxy.StandardError.ReadToEndAsync(timeout.Token);
+                    try
+                    {
+                        var readyTarget = await targetProxy.StandardOutput.ReadLineAsync(timeout.Token);
+                        if (readyTarget is null || !readyTarget.StartsWith("READY ", StringComparison.Ordinal) || !int.TryParse(readyTarget[6..], out var targetProxyPort))
+                            throw new InvalidOperationException("Proxy cible non prêt : " + readyTarget);
+                        async Task<string?> TargetProxyCommand(string command)
                         {
-                            read.Parameters.AddWithValue("event", targetEffectId);
-                            read.Parameters.AddWithValue("execution", entry.ExecutionId);
-                            Check((long)(await read.ExecuteScalarAsync(timeout.Token))! == 1, "La résolution observe une ligne cible conforme");
+                            await targetProxy.StandardInput.WriteLineAsync(command.AsMemory(), timeout.Token);
+                            await targetProxy.StandardInput.FlushAsync(timeout.Token);
+                            return await targetProxy.StandardOutput.ReadLineAsync(timeout.Token);
                         }
-                        await using (var resolutionDb = Db())
+                        var proxiedTarget = new NpgsqlConnectionStringBuilder(targetConnection.ConnectionString) { Host = "127.0.0.1", Port = targetProxyPort, SslMode = SslMode.Disable, Pooling = false };
+                        await using (var uncertainTarget = new NpgsqlConnection(proxiedTarget.ConnectionString))
                         {
-                            var finalized = await resolutionDb.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.synthetic_target_intent SET disposition = 'present_conforme_origine_incertaine', checkpoint = true WHERE effect_id = {targetEffectId} AND execution_id = {entry.ExecutionId} AND disposition IS NULL AND checkpoint = false", timeout.Token);
-                            var repeated = await resolutionDb.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.synthetic_target_intent SET disposition = 'present_conforme_origine_incertaine', checkpoint = true WHERE effect_id = {targetEffectId} AND execution_id = {entry.ExecutionId} AND disposition IS NULL AND checkpoint = false", timeout.Token);
-                            Check(finalized == 1 && repeated == 0, "La résolution prudente et le checkpoint sont enregistrés une seule fois");
+                            await uncertainTarget.OpenAsync(timeout.Token);
+                            await using (var acquire = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", uncertainTarget))
+                                Check((bool)(await acquire.ExecuteScalarAsync(timeout.Token))!, "Le participant détient le verrou cible après transfert");
+                            await using (var authority = Db())
+                                Check(await authority.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "recovering" && x.Generation == baseGeneration, timeout.Token) == 1,
+                                    "La génération courante est vérifiée sous verrou cible");
+                            await using var targetTx = await uncertainTarget.BeginTransactionAsync(timeout.Token);
+                            await using (var insert = new NpgsqlCommand("INSERT INTO public.synthetic_recovery_effects (event_id, execution_id) VALUES (@event, @execution)", uncertainTarget, targetTx))
+                            {
+                                insert.Parameters.AddWithValue("event", targetEffectId);
+                                insert.Parameters.AddWithValue("execution", entry.ExecutionId);
+                                await insert.ExecuteNonQueryAsync(timeout.Token);
+                            }
+                            await using (var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event", targetObserver))
+                            {
+                                count.Parameters.AddWithValue("event", targetEffectId);
+                                Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == 0, "L'écriture cible non validée reste invisible");
+                            }
+                            Check(await TargetProxyCommand(targetResponseLost ? "ARM" : "CLOSE") == (targetResponseLost ? "ARMED" : "CLOSED"),
+                                targetResponseLost ? "Le proxy cible est prêt à intercepter le commit" : "Le canal cible est fermé avant envoi du commit");
+                            var commitFailed = false;
+                            try { await targetTx.CommitAsync(timeout.Token); }
+                            catch (NpgsqlException) { commitFailed = true; }
+                            catch (InvalidOperationException) { commitFailed = true; }
+                            Check(commitFailed, "Le participant ne reçoit aucune confirmation du commit cible");
+                            if (targetResponseLost)
+                                Check(await TargetProxyCommand("WAIT") == "COMMIT_RESPONSE_INTERCEPTED", "La réponse COMMIT de la cible est interceptée");
                         }
-                        await using (var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock(7298106)", resolver))
-                            Check((bool)(await unlock.ExecuteScalarAsync(timeout.Token))!, "La résolution libère le verrou cible");
+                        await using (var intentDb = Db())
+                        {
+                            var pending = await intentDb.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.synthetic_target_intent WHERE effect_id = {0} AND disposition IS NULL AND checkpoint = false", targetEffectId).SingleAsync(timeout.Token);
+                            Check(pending == 1, "L'intention reste sans disposition ni checkpoint");
+                        }
+                        await using (var resolver = new NpgsqlConnection(targetConnection.ConnectionString))
+                        {
+                            await resolver.OpenAsync(timeout.Token);
+                            await using (var acquire = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", resolver))
+                                Check((bool)(await acquire.ExecuteScalarAsync(timeout.Token))!, "La résolution acquiert le verrou cible");
+                            await using (var read = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event AND (execution_id = @execution OR @expect_absent)", resolver))
+                            {
+                                read.Parameters.AddWithValue("event", targetEffectId);
+                                read.Parameters.AddWithValue("execution", entry.ExecutionId);
+                                read.Parameters.AddWithValue("expect_absent", !targetResponseLost);
+                                Check((long)(await read.ExecuteScalarAsync(timeout.Token))! == (targetResponseLost ? 1 : 0),
+                                    targetResponseLost ? "La résolution observe une ligne cible conforme" : "La résolution constate l'absence de la ligne cible");
+                            }
+                            await using (var resolutionDb = Db())
+                            {
+                                var finalized = await resolutionDb.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.synthetic_target_intent SET disposition = {disposition}, checkpoint = {targetResponseLost} WHERE effect_id = {targetEffectId} AND execution_id = {entry.ExecutionId} AND disposition IS NULL AND checkpoint = false", timeout.Token);
+                                var repeated = await resolutionDb.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.synthetic_target_intent SET disposition = {disposition}, checkpoint = {targetResponseLost} WHERE effect_id = {targetEffectId} AND execution_id = {entry.ExecutionId} AND disposition IS NULL AND checkpoint = false", timeout.Token);
+                                Check(finalized == 1 && repeated == 0, targetResponseLost ? "La résolution prudente et le checkpoint sont enregistrés une seule fois" : "La disposition d'absence est enregistrée une seule fois sans checkpoint");
+                            }
+                            await using (var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock(7298106)", resolver))
+                                Check((bool)(await unlock.ExecuteScalarAsync(timeout.Token))!, "La résolution libère le verrou cible");
+                        }
+                        await using (var observer = Db())
+                        {
+                            var durable = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.synthetic_target_intent WHERE effect_id = {0} AND execution_id = {1} AND disposition = {2} AND checkpoint = {3}", targetEffectId, entry.ExecutionId, disposition, targetResponseLost).SingleAsync(timeout.Token);
+                            Check(durable == 1, targetResponseLost ? "Disposition prudente et checkpoint sont visibles indépendamment" : "Disposition d'absence sans checkpoint visible indépendamment");
+                        }
+                        await using (var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event AND (execution_id = @execution OR @expect_absent)", targetObserver))
+                        {
+                            count.Parameters.AddWithValue("event", targetEffectId);
+                            count.Parameters.AddWithValue("execution", entry.ExecutionId);
+                            count.Parameters.AddWithValue("expect_absent", !targetResponseLost);
+                            Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == (targetResponseLost ? 1 : 0),
+                                targetResponseLost ? "Une seule ligne conforme reste visible sans réinsertion" : "La ligne reste absente sans réinsertion");
+                        }
                     }
-                    await using (var observer = Db())
+                    finally
                     {
-                        var durable = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.synthetic_target_intent WHERE effect_id = {0} AND execution_id = {1} AND disposition = 'present_conforme_origine_incertaine' AND checkpoint = true", targetEffectId, entry.ExecutionId).SingleAsync(timeout.Token);
-                        Check(durable == 1, "Disposition prudente et checkpoint sont visibles indépendamment");
+                        if (!targetProxy.HasExited) { targetProxy.Kill(entireProcessTree: true); await targetProxy.WaitForExitAsync(); }
+                        var proxyError = await targetProxyError;
+                        if (!string.IsNullOrWhiteSpace(proxyError)) Console.Error.WriteLine("Proxy cible : " + proxyError);
                     }
-                    await using (var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event AND execution_id = @execution", targetObserver))
-                    {
-                        count.Parameters.AddWithValue("event", targetEffectId);
-                        count.Parameters.AddWithValue("execution", entry.ExecutionId);
-                        Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == 1, "Une seule ligne conforme reste visible sans réinsertion");
-                    }
-                }
-                finally
-                {
-                    if (!targetProxy.HasExited) { targetProxy.Kill(entireProcessTree: true); await targetProxy.WaitForExitAsync(); }
-                    var proxyError = await targetProxyError;
-                    if (!string.IsNullOrWhiteSpace(proxyError)) Console.Error.WriteLine("Proxy cible : " + proxyError);
                 }
             }
         }
