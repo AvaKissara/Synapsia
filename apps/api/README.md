@@ -116,7 +116,9 @@ La garde séquentielle a été rapportée réussie sur Nyx au commit `a8fac29`. 
 
 Le changement de génération non coordonné après lecture et avant insertion, avec écriture malgré l'autorité devenue périmée, a été rapporté réussi sur Nyx au commit `727e9ce`. Cette modification synthétique contourne volontairement le verrou cible ; elle ne représente pas une course entre acteurs respectant le protocole de verrouillage cible.
 
-Le transfert coordonné avec tentative non bloquante sur le verrou cible, puis refus de l'ancienne génération après transfert, a été rapporté réussi sur Nyx au commit `5d0b9e3`. Une extension à exécuter termine la session propriétaire après refus initial du transfert ; elle vérifie le transfert sous verrou libéré, puis le refus de l'autorisation de l'ancienne session et de l'ancienne génération. La perte intervient avant le transfert, pas au milieu de sa transaction interne. Les acteurs et les gardes sont synthétiques et orchestrés par le test ; celui-ci ne qualifie ni attente bloquante, ni fencing produit.
+Le transfert coordonné avec tentative non bloquante sur le verrou cible, puis refus de l'ancienne génération après transfert, a été rapporté réussi sur Nyx au commit `5d0b9e3`. La perte de la session propriétaire avant transfert, suivie du refus de l'ancienne session et de l'ancienne génération, a été rapportée réussie au commit `c5e65ea`.
+
+Une extension à exécuter ferme les sessions du transfert avant ou après commit interne confirmé. Elle vérifie l'état durable, puis simule une reprise qui reprend le verrou cible, relit la génération et enregistre la suivante avant écriture. La fermeture est orchestrée dans le processus de test ; elle ne simule ni crash de processus, ni réponse de commit perdue. Les acteurs et les gardes sont synthétiques ; le fencing produit reste non qualifié.
 
 ## Relais hébergé expérimental
 

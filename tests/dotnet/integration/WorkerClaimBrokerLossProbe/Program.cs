@@ -524,6 +524,74 @@ try
                     count.Parameters.AddWithValue("event", lateEffectId);
                     Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == 0, "Aucun effet tardif de l'acteur initial n'est visible");
                 }
+                var baseGeneration = 5;
+                foreach (var committed in new[] { false, true })
+                {
+                    Console.WriteLine(committed ? "CAS — Interruption après commit du transfert" : "CAS — Interruption avant commit du transfert");
+                    var effectId = Guid.NewGuid();
+                    await using (var transferTarget = new NpgsqlConnection(targetConnection.ConnectionString))
+                    await using (var transferDb = Db())
+                    {
+                        await transferTarget.OpenAsync(timeout.Token);
+                        await using (var acquire = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", transferTarget))
+                            Check((bool)(await acquire.ExecuteScalarAsync(timeout.Token))!, "Le transfert détient le verrou cible");
+                        await using var tx = await transferDb.Database.BeginTransactionAsync(timeout.Token);
+                        var prepared = await transferDb.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "recovering" && x.Generation == baseGeneration)
+                            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Generation, baseGeneration + 1), timeout.Token);
+                        Check(prepared == 1, "La nouvelle génération est préparée sans écriture cible");
+                        await using (var observer = Db())
+                            Check(await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.Generation == baseGeneration, timeout.Token) == 1,
+                                "La génération non validée reste invisible");
+                        if (committed)
+                        {
+                            await tx.CommitAsync(timeout.Token);
+                            Check(true, "Le commit du transfert est confirmé avant interruption");
+                        }
+                        // Disposal closes the transaction and physically closes the target session.
+                    }
+                    Check(true, committed ? "Sessions du transfert fermées après commit" : "Sessions du transfert fermées avant commit ; transaction annulée");
+                    await using (var observer = Db())
+                        Check(await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.Generation == baseGeneration + (committed ? 1 : 0), timeout.Token) == 1,
+                            "La génération durable correspond à la frontière de commit");
+                    await using (var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event", targetObserver))
+                    {
+                        count.Parameters.AddWithValue("event", effectId);
+                        Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == 0, "Aucune écriture du transfert interrompu n'est visible");
+                    }
+                    var observedGeneration = baseGeneration + (committed ? 1 : 0);
+                    await using (var recoveryTarget = new NpgsqlConnection(targetConnection.ConnectionString))
+                    {
+                        await recoveryTarget.OpenAsync(timeout.Token);
+                        await using (var acquire = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", recoveryTarget))
+                            Check((bool)(await acquire.ExecuteScalarAsync(timeout.Token))!, "La reprise acquiert le verrou libéré");
+                        await using (var recoveryDb = Db())
+                        {
+                            var observed = await recoveryDb.WorkerClaims.AsNoTracking().SingleAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId, timeout.Token);
+                            Check(observed.State == "recovering" && observed.Generation == observedGeneration, "La reprise relit l'état durable sous verrou cible");
+                            var transferred = await recoveryDb.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "recovering" && x.Generation == observedGeneration)
+                                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Generation, observedGeneration + 1), timeout.Token);
+                            Check(transferred == 1, "La reprise enregistre une nouvelle génération sous verrou");
+                        }
+                        await using (var insert = new NpgsqlCommand("INSERT INTO public.synthetic_recovery_effects (event_id, execution_id) VALUES (@event, @execution)", recoveryTarget))
+                        {
+                            insert.Parameters.AddWithValue("event", effectId);
+                            insert.Parameters.AddWithValue("execution", entry.ExecutionId);
+                            await insert.ExecuteNonQueryAsync(timeout.Token);
+                        }
+                        await using (var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock(7298106)", recoveryTarget))
+                            Check((bool)(await unlock.ExecuteScalarAsync(timeout.Token))!, "La reprise libère le verrou après écriture");
+                    }
+                    await using (var observer = Db())
+                        Check(await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.Generation == observedGeneration + 1, timeout.Token) == 1,
+                            "La génération de reprise est durable");
+                    await using (var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event AND execution_id = @execution", targetObserver))
+                    {
+                        count.Parameters.AddWithValue("event", effectId);
+                        count.Parameters.AddWithValue("execution", entry.ExecutionId);
+                        Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == 1, "Une seule écriture de reprise est visible indépendamment");
+                    }
+                    baseGeneration = observedGeneration + 1;
+                }
             }
         }
         finally
