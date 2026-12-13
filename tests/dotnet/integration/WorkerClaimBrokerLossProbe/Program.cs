@@ -26,6 +26,15 @@ static void Check(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
     Console.WriteLine("OK " + message);
 }
+static async Task<bool> WriteWithSessionAuthorization(NpgsqlConnection current, NpgsqlConnection authorized, int authorizedPid, Guid eventId, Guid executionId, CancellationToken token)
+{
+    if (!ReferenceEquals(current, authorized) || current.ProcessID != authorizedPid) return false;
+    await using var insert = new NpgsqlCommand("INSERT INTO public.synthetic_recovery_effects (event_id, execution_id) VALUES (@event, @execution)", current);
+    insert.Parameters.AddWithValue("event", eventId);
+    insert.Parameters.AddWithValue("execution", executionId);
+    await insert.ExecuteNonQueryAsync(token);
+    return true;
+}
 // Test-only guard: session lock remains held through the authority read and insert.
 static async Task<string> GuardedSyntheticWrite(NpgsqlConnection target, string internalConnection, Guid eventId, Guid executionId, int generation, CancellationToken token)
 {
@@ -337,6 +346,48 @@ try
                     Check((bool)(await unlockHolder.ExecuteScalarAsync(timeout.Token))!, "La session concurrente libère le verrou cible");
                 Check(await GuardedSyntheticWrite(writer, direct.ConnectionString, entry.Id, entry.ExecutionId, 1, timeout.Token) == "authority_denied", "La garde refuse la génération périmée même avec le verrou");
                 Check(await CountTarget() == 0, "La génération périmée ne produit aucun effet cible");
+                Console.WriteLine("CAS — Perte de la session cible avant écriture");
+                await using (var lostSession = new NpgsqlConnection(targetConnection.ConnectionString))
+                await using (var newSession = new NpgsqlConnection(targetConnection.ConnectionString))
+                {
+                    await lostSession.OpenAsync(timeout.Token);
+                    await newSession.OpenAsync(timeout.Token);
+                    await using (var acquireLost = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", lostSession))
+                        Check((bool)(await acquireLost.ExecuteScalarAsync(timeout.Token))!, "La session initiale acquiert le verrou cible");
+                    var originalPid = lostSession.ProcessID;
+                    // This test-only authorization is bound to the exact connection instance and backend.
+                    var authorizedConnection = lostSession;
+                    var authorizedPid = originalPid;
+                    await using (var terminate = new NpgsqlCommand("SELECT pg_terminate_backend(@pid)", targetObserver))
+                    {
+                        terminate.Parameters.AddWithValue("pid", originalPid);
+                        Check((bool)(await terminate.ExecuteScalarAsync(timeout.Token))!, "La terminaison de la session cible est demandée");
+                    }
+                    while (true)
+                    {
+                        await using var exists = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = @pid)", targetObserver);
+                        exists.Parameters.AddWithValue("pid", originalPid);
+                        if (!(bool)(await exists.ExecuteScalarAsync(timeout.Token))!) break;
+                        await Task.Delay(50, timeout.Token);
+                    }
+                    Check(true, "La disparition de la session cible est confirmée indépendamment");
+                    var rejectedByConnection = false;
+                    try
+                    {
+                        await using var probe = new NpgsqlCommand("SELECT 1", lostSession);
+                        await probe.ExecuteScalarAsync(timeout.Token);
+                    }
+                    catch (NpgsqlException) { rejectedByConnection = true; }
+                    catch (InvalidOperationException) { rejectedByConnection = true; }
+                    Check(rejectedByConnection, "L'ancienne connexion ne peut plus exécuter de commande");
+                    await using (var acquireNew = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", newSession))
+                        Check((bool)(await acquireNew.ExecuteScalarAsync(timeout.Token))!, "Une nouvelle session acquiert le verrou libéré");
+                    Check(authorizedPid != newSession.ProcessID && !await WriteWithSessionAuthorization(newSession, authorizedConnection, authorizedPid, entry.Id, entry.ExecutionId, timeout.Token),
+                        "La garde expérimentale refuse l'autorisation liée à l'ancienne session");
+                    Check(await CountTarget() == 0, "Aucun effet cible après la perte et la reconnexion");
+                    await using (var unlockNew = new NpgsqlCommand("SELECT pg_advisory_unlock(7298106)", newSession))
+                        Check((bool)(await unlockNew.ExecuteScalarAsync(timeout.Token))!, "La nouvelle session libère le verrou cible");
+                }
                 Check(await GuardedSyntheticWrite(writer, direct.ConnectionString, entry.Id, entry.ExecutionId, 2, timeout.Token) == "written", "La garde autorise l'écriture avec verrou et génération courante");
                 Check(await CountTarget() == 1, "Une seule écriture synthétique est visible indépendamment");
             }
