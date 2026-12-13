@@ -456,6 +456,74 @@ try
                     count.Parameters.AddWithValue("event", deniedEffectId);
                     Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == 0, "Aucun effet cible avec l'ancienne génération après transfert");
                 }
+                Console.WriteLine("CAS — Perte de session pendant la course coordonnée");
+                var lateEffectId = Guid.NewGuid();
+                await using (var oldActor = new NpgsqlConnection(targetConnection.ConnectionString))
+                await using (var reconnectedActor = new NpgsqlConnection(targetConnection.ConnectionString))
+                {
+                    await oldActor.OpenAsync(timeout.Token);
+                    await reconnectedActor.OpenAsync(timeout.Token);
+                    await using (var acquireOld = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", oldActor))
+                        Check((bool)(await acquireOld.ExecuteScalarAsync(timeout.Token))!, "L'acteur initial détient le verrou avant interruption");
+                    var oldPid = oldActor.ProcessID;
+                    await using (var attempt = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", holder))
+                        Check(!(bool)(await attempt.ExecuteScalarAsync(timeout.Token))!, "Le transfert est refusé tant que la session initiale détient le verrou");
+                    await using (var before = Db())
+                        Check(await before.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.Generation == 4, timeout.Token) == 1,
+                            "La génération initiale reste courante avant interruption");
+                    await using (var terminate = new NpgsqlCommand("SELECT pg_terminate_backend(@pid)", targetObserver))
+                    {
+                        terminate.Parameters.AddWithValue("pid", oldPid);
+                        Check((bool)(await terminate.ExecuteScalarAsync(timeout.Token))!, "La terminaison de la session initiale est demandée");
+                    }
+                    while (true)
+                    {
+                        await using var exists = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = @pid)", targetObserver);
+                        exists.Parameters.AddWithValue("pid", oldPid);
+                        if (!(bool)(await exists.ExecuteScalarAsync(timeout.Token))!) break;
+                        await Task.Delay(50, timeout.Token);
+                    }
+                    Check(true, "La fin de la session initiale est confirmée indépendamment");
+                    var oldConnectionRejected = false;
+                    try
+                    {
+                        await using var oldProbe = new NpgsqlCommand("SELECT 1", oldActor);
+                        await oldProbe.ExecuteScalarAsync(timeout.Token);
+                    }
+                    catch (NpgsqlException) { oldConnectionRejected = true; }
+                    catch (InvalidOperationException) { oldConnectionRejected = true; }
+                    Check(oldConnectionRejected, "L'ancienne connexion ne peut plus exécuter de commande");
+                    await using (var acquireTransfer = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", holder))
+                        Check((bool)(await acquireTransfer.ExecuteScalarAsync(timeout.Token))!, "Le transfert acquiert le verrou après perte de session");
+                    try
+                    {
+                        await using var changer = Db();
+                        var changed = await changer.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "recovering" && x.Generation == 4)
+                            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Generation, 5), timeout.Token);
+                        Check(changed == 1, "Le transfert avance la génération sous verrou");
+                        Check(await GuardedSyntheticWrite(reconnectedActor, direct.ConnectionString, entry.Id, entry.ExecutionId, 4, timeout.Token, effectId: lateEffectId) == "lock_busy",
+                            "L'acteur reconnecté ne prend pas le verrou pendant le transfert");
+                    }
+                    finally
+                    {
+                        await using var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock(7298106)", holder);
+                        if (!(bool)(await unlock.ExecuteScalarAsync(timeout.Token))!) throw new InvalidOperationException("Verrou du transfert non libéré");
+                    }
+                    await using (var verify = Db())
+                        Check(await verify.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.Generation == 5, timeout.Token) == 1,
+                            "La génération transférée est confirmée indépendamment");
+                    await using (var acquireRetry = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", reconnectedActor))
+                        Check((bool)(await acquireRetry.ExecuteScalarAsync(timeout.Token))!, "L'acteur reconnecté prend le verrou après le transfert");
+                    Check(!await WriteWithSessionAuthorization(reconnectedActor, oldActor, oldPid, lateEffectId, entry.ExecutionId, timeout.Token),
+                        "L'autorisation liée à la session perdue est refusée après transfert");
+                    await using (var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock(7298106)", reconnectedActor))
+                        Check((bool)(await unlock.ExecuteScalarAsync(timeout.Token))!, "L'acteur reconnecté libère le verrou");
+                    Check(await GuardedSyntheticWrite(reconnectedActor, direct.ConnectionString, entry.Id, entry.ExecutionId, 4, timeout.Token, effectId: lateEffectId) == "authority_denied",
+                        "La génération antérieure reste refusée après libération du verrou");
+                    await using var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event", targetObserver);
+                    count.Parameters.AddWithValue("event", lateEffectId);
+                    Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == 0, "Aucun effet tardif de l'acteur initial n'est visible");
+                }
             }
         }
         finally
