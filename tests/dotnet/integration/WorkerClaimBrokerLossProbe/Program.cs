@@ -26,12 +26,47 @@ static void Check(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
     Console.WriteLine("OK " + message);
 }
+// Test-only guard: session lock remains held through the authority read and insert.
+static async Task<string> GuardedSyntheticWrite(NpgsqlConnection target, string internalConnection, Guid eventId, Guid executionId, int generation, CancellationToken token)
+{
+    await using var take = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", target);
+    if (!(bool)(await take.ExecuteScalarAsync(token))!) return "lock_busy";
+    try
+    {
+        await using var internalDb = new NpgsqlConnection(internalConnection);
+        await internalDb.OpenAsync(token);
+        await using var authority = new NpgsqlCommand("SELECT count(*) FROM synapsia_admission_experiment.\"WorkerClaims\" WHERE \"EventId\" = @event AND \"ExecutionId\" = @execution AND \"State\" = 'recovering' AND \"Generation\" = @generation", internalDb);
+        authority.Parameters.AddWithValue("event", eventId);
+        authority.Parameters.AddWithValue("execution", executionId);
+        authority.Parameters.AddWithValue("generation", generation);
+        if ((long)(await authority.ExecuteScalarAsync(token))! != 1) return "authority_denied";
+        await using var insert = new NpgsqlCommand("INSERT INTO public.synthetic_recovery_effects (event_id, execution_id) VALUES (@event, @execution)", target);
+        insert.Parameters.AddWithValue("event", eventId);
+        insert.Parameters.AddWithValue("execution", executionId);
+        await insert.ExecuteNonQueryAsync(token);
+        return "written";
+    }
+    finally
+    {
+        await using var release = new NpgsqlCommand("SELECT pg_advisory_unlock(7298106)", target);
+        if (!(bool)(await release.ExecuteScalarAsync(token))!) throw new InvalidOperationException("Verrou cible non libéré");
+    }
+}
 
 try
 {
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(240));
     await using var postgres = new PostgreSqlBuilder().WithImage("postgres:18.4").Build();
     await postgres.StartAsync(timeout.Token);
+    await using var targetPostgres = new PostgreSqlBuilder().WithImage("postgres:18.4").Build();
+    await targetPostgres.StartAsync(timeout.Token);
+    var targetConnection = new NpgsqlConnectionStringBuilder(targetPostgres.GetConnectionString()) { Pooling = false, Timeout = 10, CommandTimeout = 10 };
+    await using (var setupTarget = new NpgsqlConnection(targetConnection.ConnectionString))
+    {
+        await setupTarget.OpenAsync(timeout.Token);
+        await using var create = new NpgsqlCommand("CREATE TABLE public.synthetic_recovery_effects (event_id uuid PRIMARY KEY, execution_id uuid NOT NULL)", setupTarget);
+        await create.ExecuteNonQueryAsync(timeout.Token);
+    }
     await using var rabbit = new RabbitMqBuilder().WithImage("rabbitmq:4.4.1").Build();
     await rabbit.StartAsync(timeout.Token);
     var factory = new ConnectionFactory { Uri = new Uri(rabbit.GetConnectionString()), AutomaticRecoveryEnabled = false };
@@ -280,6 +315,31 @@ try
                       && await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id, timeout.Token) == 1,
                     "Une seule entrée inbox et un seul travail en reprise sont persistés");
             Check(await channel.BasicGetAsync(queue, autoAck: false, cancellationToken: timeout.Token) is null, "La reprise ne dépend d'aucune nouvelle livraison");
+            Console.WriteLine("CAS — Garde synthétique et verrou cible de session");
+            await using (var holder = new NpgsqlConnection(targetConnection.ConnectionString))
+            await using (var writer = new NpgsqlConnection(targetConnection.ConnectionString))
+            await using (var targetObserver = new NpgsqlConnection(targetConnection.ConnectionString))
+            {
+                await holder.OpenAsync(timeout.Token);
+                await writer.OpenAsync(timeout.Token);
+                await targetObserver.OpenAsync(timeout.Token);
+                await using (var take = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", holder))
+                    Check((bool)(await take.ExecuteScalarAsync(timeout.Token))!, "La session concurrente détient le verrou cible");
+                Check(await GuardedSyntheticWrite(writer, direct.ConnectionString, entry.Id, entry.ExecutionId, 2, timeout.Token) == "lock_busy", "La garde refuse l'écriture tant que le verrou cible est détenu");
+                async Task<long> CountTarget()
+                {
+                    await using var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event", targetObserver);
+                    count.Parameters.AddWithValue("event", entry.Id);
+                    return (long)(await count.ExecuteScalarAsync(timeout.Token))!;
+                }
+                Check(await CountTarget() == 0, "Aucun effet cible malgré la reprise en base interne");
+                await using (var unlockHolder = new NpgsqlCommand("SELECT pg_advisory_unlock(7298106)", holder))
+                    Check((bool)(await unlockHolder.ExecuteScalarAsync(timeout.Token))!, "La session concurrente libère le verrou cible");
+                Check(await GuardedSyntheticWrite(writer, direct.ConnectionString, entry.Id, entry.ExecutionId, 1, timeout.Token) == "authority_denied", "La garde refuse la génération périmée même avec le verrou");
+                Check(await CountTarget() == 0, "La génération périmée ne produit aucun effet cible");
+                Check(await GuardedSyntheticWrite(writer, direct.ConnectionString, entry.Id, entry.ExecutionId, 2, timeout.Token) == "written", "La garde autorise l'écriture avec verrou et génération courante");
+                Check(await CountTarget() == 1, "Une seule écriture synthétique est visible indépendamment");
+            }
         }
         finally
         {
