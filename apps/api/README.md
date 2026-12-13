@@ -122,7 +122,7 @@ La fermeture des sessions du transfert avant ou après commit interne confirmé 
 
 La résolution d'une ligne conforme après interception de la réponse COMMIT cible a été rapportée réussie sur Nyx au commit `1fe9778` ; le cas absent après coupure avant commit a été rapporté réussi au commit `904611a`. La classification d'une ligne divergente insérée par un acteur externe après coupure a été rapportée réussie au commit `72dc3ac`.
 
-Une extension à exécuter ferme les sessions du résolveur avant ou après commit confirmé de sa disposition pour chacun des trois résultats. La reprise reprend le verrou cible, relit la cible et l'état interne, puis retrouve ou enregistre la disposition sans la réappliquer. La fermeture est orchestrée dans le processus de test : elle ne simule ni crash de processus ni réponse COMMIT perdue. L'acteur externe synthétique n'acquiert pas le verrou ; le test ne couvre pas une course d'insertion pendant la transaction du worker ni un service de reprise produit. Le fencing reste non qualifié.
+La fermeture des sessions du résolveur avant ou après commit confirmé pour les trois résultats a été rapportée réussie sur Nyx au commit `23eb5c8`. Une extension à exécuter intercepte aussi la réponse COMMIT de la disposition pour chaque résultat ; la reprise reprend le verrou cible et relit les états cible et interne avant répétition. Le proxy et la fermeture restent orchestrés dans le processus de test ; aucun crash de processus n'est simulé. L'acteur externe synthétique n'acquiert pas le verrou ; le test ne couvre pas une course d'insertion pendant la transaction du worker ni un service de reprise produit. Le fencing reste non qualifié.
 
 ## Relais hébergé expérimental
 

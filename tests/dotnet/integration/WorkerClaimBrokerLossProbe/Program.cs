@@ -35,6 +35,63 @@ static async Task<bool> WriteWithSessionAuthorization(NpgsqlConnection current, 
     await insert.ExecuteNonQueryAsync(token);
     return true;
 }
+static async Task ResolutionCommitResponseLoss(string python, string proxyScript, string directConnection, Guid effectId, Guid executionId, string disposition, bool checkpoint, CancellationToken token)
+{
+    var direct = new NpgsqlConnectionStringBuilder(directConnection);
+    using var proxy = new Process { StartInfo = new ProcessStartInfo(python)
+    {
+        UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+    } };
+    proxy.StartInfo.ArgumentList.Add(proxyScript);
+    proxy.StartInfo.ArgumentList.Add("--host"); proxy.StartInfo.ArgumentList.Add(direct.Host!);
+    proxy.StartInfo.ArgumentList.Add("--port"); proxy.StartInfo.ArgumentList.Add(direct.Port.ToString());
+    if (!proxy.Start()) throw new InvalidOperationException("Démarrage du proxy de résolution impossible");
+    var proxyError = proxy.StandardError.ReadToEndAsync(token);
+    try
+    {
+        var ready = await proxy.StandardOutput.ReadLineAsync(token);
+        if (ready is null || !ready.StartsWith("READY ", StringComparison.Ordinal) || !int.TryParse(ready[6..], out var proxyPort))
+            throw new InvalidOperationException("Proxy de résolution non prêt : " + ready);
+        async Task<string?> Command(string command)
+        {
+            await proxy.StandardInput.WriteLineAsync(command.AsMemory(), token);
+            await proxy.StandardInput.FlushAsync(token);
+            return await proxy.StandardOutput.ReadLineAsync(token);
+        }
+        var proxied = new NpgsqlConnectionStringBuilder(directConnection) { Host = "127.0.0.1", Port = proxyPort, SslMode = SslMode.Disable, Pooling = false };
+        await using var connection = new NpgsqlConnection(proxied.ConnectionString);
+        await connection.OpenAsync(token);
+        await using var tx = await connection.BeginTransactionAsync(token);
+        await using (var update = new NpgsqlCommand("UPDATE synapsia_admission_experiment.synthetic_target_intent SET disposition = @disposition, checkpoint = @checkpoint WHERE effect_id = @effect AND execution_id = @execution AND disposition IS NULL AND checkpoint = false", connection, tx))
+        {
+            update.Parameters.AddWithValue("disposition", disposition);
+            update.Parameters.AddWithValue("checkpoint", checkpoint);
+            update.Parameters.AddWithValue("effect", effectId);
+            update.Parameters.AddWithValue("execution", executionId);
+            Check(await update.ExecuteNonQueryAsync(token) == 1, "Disposition et checkpoint sont préparés dans une transaction");
+        }
+        await using (var observer = new NpgsqlConnection(directConnection))
+        {
+            await observer.OpenAsync(token);
+            await using var pending = new NpgsqlCommand("SELECT count(*) FROM synapsia_admission_experiment.synthetic_target_intent WHERE effect_id = @effect AND disposition IS NULL AND checkpoint = false", observer);
+            pending.Parameters.AddWithValue("effect", effectId);
+            Check((long)(await pending.ExecuteScalarAsync(token))! == 1, "La disposition non validée reste invisible indépendamment");
+        }
+        Check(await Command("ARM") == "ARMED", "Le proxy de résolution attend la réponse COMMIT");
+        var failed = false;
+        try { await tx.CommitAsync(token); }
+        catch (NpgsqlException) { failed = true; }
+        catch (InvalidOperationException) { failed = true; }
+        Check(failed, "Le résolveur ne reçoit aucune confirmation du commit");
+        Check(await Command("WAIT") == "COMMIT_RESPONSE_INTERCEPTED", "La réponse COMMIT du résolveur est interceptée");
+    }
+    finally
+    {
+        if (!proxy.HasExited) { proxy.Kill(entireProcessTree: true); await proxy.WaitForExitAsync(); }
+        var error = await proxyError;
+        if (!string.IsNullOrWhiteSpace(error)) Console.Error.WriteLine("Proxy de résolution : " + error);
+    }
+}
 // Test-only guard: session lock remains held through the authority read and insert.
 static async Task<string> GuardedSyntheticWrite(NpgsqlConnection target, string internalConnection, Guid eventId, Guid executionId, int generation, CancellationToken token, Func<Task>? afterAuthorityRead = null, Guid? effectId = null)
 {
@@ -65,7 +122,7 @@ static async Task<string> GuardedSyntheticWrite(NpgsqlConnection target, string 
 
 try
 {
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(360));
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(600));
     await using var postgres = new PostgreSqlBuilder().WithImage("postgres:18.4").Build();
     await postgres.StartAsync(timeout.Token);
     await using var targetPostgres = new PostgreSqlBuilder().WithImage("postgres:18.4").Build();
@@ -692,12 +749,13 @@ try
                     }
                     baseGeneration += responseLost ? 2 : 1;
                 }
-                foreach (var (targetCase, resolutionCommitted) in new[] { ("absent", false), ("absent", true), ("present", false), ("present", true), ("divergent", false), ("divergent", true) })
+                foreach (var (targetCase, resolutionMode) in new[] { ("absent", "before"), ("absent", "after"), ("absent", "lost"), ("present", "before"), ("present", "after"), ("present", "lost"), ("divergent", "before"), ("divergent", "after"), ("divergent", "lost") })
                 {
+                    var resolutionCommitted = resolutionMode != "before";
                     var targetResponseLost = targetCase == "present";
                     var divergent = targetCase == "divergent";
                     Console.WriteLine(divergent ? "CAS — Ligne divergente après coupure avant commit cible" : targetResponseLost ? "CAS — Réponse du commit cible perdue après transfert" : "CAS — Coupure avant commit cible après transfert");
-                    Console.WriteLine(resolutionCommitted ? "RÉSOLUTION — Fermeture après commit" : "RÉSOLUTION — Fermeture avant commit");
+                    Console.WriteLine(resolutionMode == "lost" ? "RÉSOLUTION — Réponse COMMIT perdue" : resolutionCommitted ? "RÉSOLUTION — Fermeture après commit" : "RÉSOLUTION — Fermeture avant commit");
                     var targetEffectId = Guid.NewGuid();
                     var divergentExecution = Guid.NewGuid();
                     await using (var intentDb = Db())
@@ -782,6 +840,9 @@ try
                                 Check(disposition == (divergent ? "TARGET_CONFLICT" : targetResponseLost ? "present_conforme_origine_incertaine" : "absent"),
                                     divergent ? "La résolution classe la ligne divergente en conflit" : targetResponseLost ? "La résolution observe une ligne cible conforme" : "La résolution constate l'absence de la ligne cible");
                             }
+                            if (resolutionMode == "lost")
+                                await ResolutionCommitResponseLoss(args[0], args[2], direct.ConnectionString, targetEffectId, entry.ExecutionId, disposition, targetResponseLost, timeout.Token);
+                            else
                             await using (var resolutionDb = Db())
                             {
                                 await using var resolutionTx = await resolutionDb.Database.BeginTransactionAsync(timeout.Token);
@@ -800,7 +861,7 @@ try
                             }
                             // Closing the target session simulates resolver termination, not a process crash.
                         }
-                        Check(true, resolutionCommitted ? "Sessions du résolveur fermées après commit" : "Sessions du résolveur fermées avant commit ; transaction annulée");
+                        Check(true, resolutionMode == "lost" ? "Sessions du résolveur fermées après perte de confirmation" : resolutionCommitted ? "Sessions du résolveur fermées après commit" : "Sessions du résolveur fermées avant commit ; transaction annulée");
                         await using (var retryResolver = new NpgsqlConnection(targetConnection.ConnectionString))
                         {
                             await retryResolver.OpenAsync(timeout.Token);
