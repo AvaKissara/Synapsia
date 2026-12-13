@@ -692,11 +692,13 @@ try
                     }
                     baseGeneration += responseLost ? 2 : 1;
                 }
-                foreach (var targetResponseLost in new[] { false, true })
+                foreach (var targetCase in new[] { "absent", "present", "divergent" })
                 {
-                    Console.WriteLine(targetResponseLost ? "CAS — Réponse du commit cible perdue après transfert" : "CAS — Coupure avant commit cible après transfert");
+                    var targetResponseLost = targetCase == "present";
+                    var divergent = targetCase == "divergent";
+                    Console.WriteLine(divergent ? "CAS — Ligne divergente après coupure avant commit cible" : targetResponseLost ? "CAS — Réponse du commit cible perdue après transfert" : "CAS — Coupure avant commit cible après transfert");
                     var targetEffectId = Guid.NewGuid();
-                    var disposition = targetResponseLost ? "present_conforme_origine_incertaine" : "absent";
+                    var divergentExecution = Guid.NewGuid();
                     await using (var intentDb = Db())
                     {
                         var added = await intentDb.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO synapsia_admission_experiment.synthetic_target_intent(effect_id, execution_id) VALUES ({targetEffectId}, {entry.ExecutionId})", timeout.Token);
@@ -758,24 +760,32 @@ try
                             var pending = await intentDb.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.synthetic_target_intent WHERE effect_id = {0} AND disposition IS NULL AND checkpoint = false", targetEffectId).SingleAsync(timeout.Token);
                             Check(pending == 1, "L'intention reste sans disposition ni checkpoint");
                         }
+                        if (divergent)
+                        {
+                            await using var external = new NpgsqlCommand("INSERT INTO public.synthetic_recovery_effects (event_id, execution_id) VALUES (@event, @execution)", targetObserver);
+                            external.Parameters.AddWithValue("event", targetEffectId);
+                            external.Parameters.AddWithValue("execution", divergentExecution);
+                            Check(await external.ExecuteNonQueryAsync(timeout.Token) == 1, "Un acteur externe insère une ligne divergente après la coupure");
+                        }
+                        string disposition;
                         await using (var resolver = new NpgsqlConnection(targetConnection.ConnectionString))
                         {
                             await resolver.OpenAsync(timeout.Token);
                             await using (var acquire = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", resolver))
                                 Check((bool)(await acquire.ExecuteScalarAsync(timeout.Token))!, "La résolution acquiert le verrou cible");
-                            await using (var read = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event AND (execution_id = @execution OR @expect_absent)", resolver))
+                            await using (var read = new NpgsqlCommand("SELECT execution_id FROM public.synthetic_recovery_effects WHERE event_id = @event", resolver))
                             {
                                 read.Parameters.AddWithValue("event", targetEffectId);
-                                read.Parameters.AddWithValue("execution", entry.ExecutionId);
-                                read.Parameters.AddWithValue("expect_absent", !targetResponseLost);
-                                Check((long)(await read.ExecuteScalarAsync(timeout.Token))! == (targetResponseLost ? 1 : 0),
-                                    targetResponseLost ? "La résolution observe une ligne cible conforme" : "La résolution constate l'absence de la ligne cible");
+                                var actual = await read.ExecuteScalarAsync(timeout.Token);
+                                disposition = actual is null ? "absent" : (Guid)actual == entry.ExecutionId ? "present_conforme_origine_incertaine" : "TARGET_CONFLICT";
+                                Check(disposition == (divergent ? "TARGET_CONFLICT" : targetResponseLost ? "present_conforme_origine_incertaine" : "absent"),
+                                    divergent ? "La résolution classe la ligne divergente en conflit" : targetResponseLost ? "La résolution observe une ligne cible conforme" : "La résolution constate l'absence de la ligne cible");
                             }
                             await using (var resolutionDb = Db())
                             {
                                 var finalized = await resolutionDb.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.synthetic_target_intent SET disposition = {disposition}, checkpoint = {targetResponseLost} WHERE effect_id = {targetEffectId} AND execution_id = {entry.ExecutionId} AND disposition IS NULL AND checkpoint = false", timeout.Token);
                                 var repeated = await resolutionDb.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.synthetic_target_intent SET disposition = {disposition}, checkpoint = {targetResponseLost} WHERE effect_id = {targetEffectId} AND execution_id = {entry.ExecutionId} AND disposition IS NULL AND checkpoint = false", timeout.Token);
-                                Check(finalized == 1 && repeated == 0, targetResponseLost ? "La résolution prudente et le checkpoint sont enregistrés une seule fois" : "La disposition d'absence est enregistrée une seule fois sans checkpoint");
+                                Check(finalized == 1 && repeated == 0, divergent ? "Le conflit est enregistré une seule fois sans checkpoint" : targetResponseLost ? "La résolution prudente et le checkpoint sont enregistrés une seule fois" : "La disposition d'absence est enregistrée une seule fois sans checkpoint");
                             }
                             await using (var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock(7298106)", resolver))
                                 Check((bool)(await unlock.ExecuteScalarAsync(timeout.Token))!, "La résolution libère le verrou cible");
@@ -783,15 +793,14 @@ try
                         await using (var observer = Db())
                         {
                             var durable = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.synthetic_target_intent WHERE effect_id = {0} AND execution_id = {1} AND disposition = {2} AND checkpoint = {3}", targetEffectId, entry.ExecutionId, disposition, targetResponseLost).SingleAsync(timeout.Token);
-                            Check(durable == 1, targetResponseLost ? "Disposition prudente et checkpoint sont visibles indépendamment" : "Disposition d'absence sans checkpoint visible indépendamment");
+                            Check(durable == 1, divergent ? "Le conflit sans checkpoint est visible indépendamment" : targetResponseLost ? "Disposition prudente et checkpoint sont visibles indépendamment" : "Disposition d'absence sans checkpoint visible indépendamment");
                         }
-                        await using (var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event AND (execution_id = @execution OR @expect_absent)", targetObserver))
+                        await using (var count = new NpgsqlCommand("SELECT execution_id FROM public.synthetic_recovery_effects WHERE event_id = @event", targetObserver))
                         {
                             count.Parameters.AddWithValue("event", targetEffectId);
-                            count.Parameters.AddWithValue("execution", entry.ExecutionId);
-                            count.Parameters.AddWithValue("expect_absent", !targetResponseLost);
-                            Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == (targetResponseLost ? 1 : 0),
-                                targetResponseLost ? "Une seule ligne conforme reste visible sans réinsertion" : "La ligne reste absente sans réinsertion");
+                            var actual = await count.ExecuteScalarAsync(timeout.Token);
+                            Check(!divergent && !targetResponseLost ? actual is null : actual is Guid id && id == (divergent ? divergentExecution : entry.ExecutionId),
+                                divergent ? "La ligne divergente reste inchangée sans insertion ni écrasement" : targetResponseLost ? "Une seule ligne conforme reste visible sans réinsertion" : "La ligne reste absente sans réinsertion");
                         }
                     }
                     finally
