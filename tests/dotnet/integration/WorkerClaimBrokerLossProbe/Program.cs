@@ -222,17 +222,41 @@ try
                 Check(await observer.WorkerInbox.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId, timeout.Token) == 1
                       && await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId, timeout.Token) == 1,
                     "Une seule entrée inbox et une seule prise en charge persistées");
-            Console.WriteLine("CAS — Reprise synthétique après acquittement et fin confirmée");
+            Console.WriteLine("CAS — Reprises synthétiques concurrentes après acquittement et fin confirmée");
             await using (var observer = Db())
                 Check(await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1, timeout.Token) == 1,
                     "Le travail pris en charge reste durable après la fin du worker");
-            await using (var recovery = Db())
+            await using (var first = Db())
+            await using (var second = Db())
+            await using (var control = new NpgsqlConnection(direct.ConnectionString))
             {
-                var recovered = await recovery.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1)
+                await first.Database.OpenConnectionAsync(timeout.Token);
+                await second.Database.OpenConnectionAsync(timeout.Token);
+                await control.OpenAsync(timeout.Token);
+                var firstPid = ((NpgsqlConnection)first.Database.GetDbConnection()).ProcessID;
+                var secondPid = ((NpgsqlConnection)second.Database.GetDbConnection()).ProcessID;
+                await using var transaction = await first.Database.BeginTransactionAsync(timeout.Token);
+                var recovered = await first.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1)
                     .ExecuteUpdateAsync(s => s.SetProperty(x => x.State, "recovering").SetProperty(x => x.Generation, 2), timeout.Token);
-                var repeated = await recovery.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1)
+                Check(recovered == 1, "La première reprise prépare la nouvelle génération sans commit");
+                var concurrent = second.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1)
                     .ExecuteUpdateAsync(s => s.SetProperty(x => x.State, "recovering").SetProperty(x => x.Generation, 2), timeout.Token);
-                Check(recovered == 1 && repeated == 0, "La reprise synthétique avance une seule fois la génération");
+                while (true)
+                {
+                    timeout.Token.ThrowIfCancellationRequested();
+                    if (concurrent.IsCompleted) throw new InvalidOperationException("La seconde reprise n'a pas attendu le verrou");
+                    await using var query = new NpgsqlCommand("SELECT @blocker = ANY(pg_blocking_pids(@blocked))", control);
+                    query.Parameters.AddWithValue("blocker", firstPid);
+                    query.Parameters.AddWithValue("blocked", secondPid);
+                    if ((bool)(await query.ExecuteScalarAsync(timeout.Token))!) break;
+                    await Task.Delay(50, timeout.Token);
+                }
+                Check(true, "PostgreSQL confirme que la seconde reprise attend la première");
+                await using (var observer = Db())
+                    Check(await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1, timeout.Token) == 1,
+                        "La reprise non validée reste invisible sur une connexion indépendante");
+                await transaction.CommitAsync(timeout.Token);
+                Check(await concurrent.WaitAsync(timeout.Token) == 0, "La seconde reprise ne transfère pas à nouveau le travail");
             }
             await using (var observer = Db())
                 Check(await observer.WorkerInbox.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId, timeout.Token) == 1
