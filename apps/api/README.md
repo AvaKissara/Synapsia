@@ -118,7 +118,7 @@ Le changement de génération non coordonné après lecture et avant insertion, 
 
 Le transfert coordonné avec tentative non bloquante sur le verrou cible, puis refus de l'ancienne génération après transfert, a été rapporté réussi sur Nyx au commit `5d0b9e3`. La perte de la session propriétaire avant transfert, suivie du refus de l'ancienne session et de l'ancienne génération, a été rapportée réussie au commit `c5e65ea`.
 
-La fermeture des sessions du transfert avant ou après commit interne confirmé a été rapportée réussie sur Nyx au commit `60c9bc7`. Une extension à exécuter intercepte la réponse COMMIT de PostgreSQL interne pendant le transfert, puis ferme ses sessions ; la reprise reprend le verrou cible et relit la génération durable avant de poursuivre. Le proxy et la fermeture restent orchestrés dans le processus de test : aucun crash de processus ou service de reprise produit n'est démontré. Les acteurs et les gardes sont synthétiques ; le fencing produit reste non qualifié.
+La fermeture des sessions du transfert avant ou après commit interne confirmé a été rapportée réussie sur Nyx au commit `60c9bc7`. La perte de réponse COMMIT du transfert suivie d'une reprise sous verrou a été rapportée réussie au commit `5fa36c1`. Une extension à exécuter coupe aussi le canal interne avant envoi du commit et vérifie que la reprise relit l'ancienne génération sous verrou. Le proxy et la fermeture restent orchestrés dans le processus de test : aucun crash de processus ou service de reprise produit n'est démontré. Les acteurs et les gardes sont synthétiques ; le fencing produit reste non qualifié.
 
 ## Relais hébergé expérimental
 

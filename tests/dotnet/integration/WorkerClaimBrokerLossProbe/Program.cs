@@ -592,97 +592,104 @@ try
                     }
                     baseGeneration = observedGeneration + 1;
                 }
-                Console.WriteLine("CAS — Réponse du commit interne du transfert perdue");
-                var uncertainEffectId = Guid.NewGuid();
-                using var transferProxy = new Process { StartInfo = new ProcessStartInfo(args[0])
+                foreach (var responseLost in new[] { false, true })
                 {
-                    UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
-                } };
-                transferProxy.StartInfo.ArgumentList.Add(args[2]);
-                transferProxy.StartInfo.ArgumentList.Add("--host"); transferProxy.StartInfo.ArgumentList.Add(direct.Host!);
-                transferProxy.StartInfo.ArgumentList.Add("--port"); transferProxy.StartInfo.ArgumentList.Add(direct.Port.ToString());
-                if (!transferProxy.Start()) throw new InvalidOperationException("Démarrage du proxy de transfert impossible");
-                var transferProxyError = transferProxy.StandardError.ReadToEndAsync(timeout.Token);
-                try
-                {
-                    var proxyReady = await transferProxy.StandardOutput.ReadLineAsync(timeout.Token);
-                    if (proxyReady is null || !proxyReady.StartsWith("READY ", StringComparison.Ordinal) || !int.TryParse(proxyReady[6..], out var transferProxyPort))
-                        throw new InvalidOperationException("Proxy du transfert non prêt : " + proxyReady);
-                    async Task<string?> TransferProxyCommand(string command)
+                    Console.WriteLine(responseLost ? "CAS — Réponse du commit interne du transfert perdue" : "CAS — Coupure interne avant envoi du commit du transfert");
+                    var uncertainEffectId = Guid.NewGuid();
+                    using var transferProxy = new Process { StartInfo = new ProcessStartInfo(args[0])
                     {
-                        await transferProxy.StandardInput.WriteLineAsync(command.AsMemory(), timeout.Token);
-                        await transferProxy.StandardInput.FlushAsync(timeout.Token);
-                        return await transferProxy.StandardOutput.ReadLineAsync(timeout.Token);
-                    }
-                    var proxiedTransfer = new NpgsqlConnectionStringBuilder(direct.ConnectionString) { Host = "127.0.0.1", Port = transferProxyPort, SslMode = SslMode.Disable, Pooling = false };
-                    await using (var transferTarget = new NpgsqlConnection(targetConnection.ConnectionString))
-                    await using (var transferDb = new NpgsqlConnection(proxiedTransfer.ConnectionString))
+                        UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+                    } };
+                    transferProxy.StartInfo.ArgumentList.Add(args[2]);
+                    transferProxy.StartInfo.ArgumentList.Add("--host"); transferProxy.StartInfo.ArgumentList.Add(direct.Host!);
+                    transferProxy.StartInfo.ArgumentList.Add("--port"); transferProxy.StartInfo.ArgumentList.Add(direct.Port.ToString());
+                    if (!transferProxy.Start()) throw new InvalidOperationException("Démarrage du proxy de transfert impossible");
+                    var transferProxyError = transferProxy.StandardError.ReadToEndAsync(timeout.Token);
+                    try
                     {
-                        await transferTarget.OpenAsync(timeout.Token);
-                        await using (var acquire = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", transferTarget))
-                            Check((bool)(await acquire.ExecuteScalarAsync(timeout.Token))!, "Le transfert incertain détient le verrou cible");
-                        await transferDb.OpenAsync(timeout.Token);
-                        await using var tx = await transferDb.BeginTransactionAsync(timeout.Token);
-                        await using (var update = new NpgsqlCommand("UPDATE synapsia_admission_experiment.\"WorkerClaims\" SET \"Generation\" = @next WHERE \"EventId\" = @event AND \"ExecutionId\" = @execution AND \"State\" = 'recovering' AND \"Generation\" = @current", transferDb, tx))
+                        var proxyReady = await transferProxy.StandardOutput.ReadLineAsync(timeout.Token);
+                        if (proxyReady is null || !proxyReady.StartsWith("READY ", StringComparison.Ordinal) || !int.TryParse(proxyReady[6..], out var transferProxyPort))
+                            throw new InvalidOperationException("Proxy du transfert non prêt : " + proxyReady);
+                        async Task<string?> TransferProxyCommand(string command)
                         {
-                            update.Parameters.AddWithValue("next", baseGeneration + 1);
-                            update.Parameters.AddWithValue("event", entry.Id);
-                            update.Parameters.AddWithValue("execution", entry.ExecutionId);
-                            update.Parameters.AddWithValue("current", baseGeneration);
-                            Check(await update.ExecuteNonQueryAsync(timeout.Token) == 1, "Le transfert prépare la génération sans commit");
+                            await transferProxy.StandardInput.WriteLineAsync(command.AsMemory(), timeout.Token);
+                            await transferProxy.StandardInput.FlushAsync(timeout.Token);
+                            return await transferProxy.StandardOutput.ReadLineAsync(timeout.Token);
+                        }
+                        var proxiedTransfer = new NpgsqlConnectionStringBuilder(direct.ConnectionString) { Host = "127.0.0.1", Port = transferProxyPort, SslMode = SslMode.Disable, Pooling = false };
+                        await using (var transferTarget = new NpgsqlConnection(targetConnection.ConnectionString))
+                        await using (var transferDb = new NpgsqlConnection(proxiedTransfer.ConnectionString))
+                        {
+                            await transferTarget.OpenAsync(timeout.Token);
+                            await using (var acquire = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", transferTarget))
+                                Check((bool)(await acquire.ExecuteScalarAsync(timeout.Token))!, "Le transfert incertain détient le verrou cible");
+                            await transferDb.OpenAsync(timeout.Token);
+                            await using var tx = await transferDb.BeginTransactionAsync(timeout.Token);
+                            await using (var update = new NpgsqlCommand("UPDATE synapsia_admission_experiment.\"WorkerClaims\" SET \"Generation\" = @next WHERE \"EventId\" = @event AND \"ExecutionId\" = @execution AND \"State\" = 'recovering' AND \"Generation\" = @current", transferDb, tx))
+                            {
+                                update.Parameters.AddWithValue("next", baseGeneration + 1);
+                                update.Parameters.AddWithValue("event", entry.Id);
+                                update.Parameters.AddWithValue("execution", entry.ExecutionId);
+                                update.Parameters.AddWithValue("current", baseGeneration);
+                                Check(await update.ExecuteNonQueryAsync(timeout.Token) == 1, "Le transfert prépare la génération sans commit");
+                            }
+                            await using (var observer = Db())
+                                Check(await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.Generation == baseGeneration, timeout.Token) == 1, "La génération préparée reste invisible");
+                            Check(await TransferProxyCommand(responseLost ? "ARM" : "CLOSE") == (responseLost ? "ARMED" : "CLOSED"),
+                                responseLost ? "Le proxy est prêt à intercepter la réponse COMMIT" : "Le canal interne est fermé avant envoi du commit");
+                            var commitFailed = false;
+                            try { await tx.CommitAsync(timeout.Token); }
+                            catch (NpgsqlException) { commitFailed = true; }
+                            catch (InvalidOperationException) { commitFailed = true; }
+                            Check(commitFailed, "Le participant ne reçoit aucune confirmation du commit");
+                            if (responseLost)
+                                Check(await TransferProxyCommand("WAIT") == "COMMIT_RESPONSE_INTERCEPTED", "La réponse COMMIT PostgreSQL a été interceptée");
+                        }
+                        Check(true, "Les sessions du transfert incertain sont fermées");
+                        await using (var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event", targetObserver))
+                        {
+                            count.Parameters.AddWithValue("event", uncertainEffectId);
+                            Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == 0, "Aucune écriture du transfert incertain n'est visible");
+                        }
+                        await using (var recoveryTarget = new NpgsqlConnection(targetConnection.ConnectionString))
+                        {
+                            await recoveryTarget.OpenAsync(timeout.Token);
+                            await using (var acquire = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", recoveryTarget))
+                                Check((bool)(await acquire.ExecuteScalarAsync(timeout.Token))!, "La reprise acquiert le verrou après fermeture de la session");
+                            await using (var recoveryDb = Db())
+                            {
+                                var observed = await recoveryDb.WorkerClaims.AsNoTracking().SingleAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId, timeout.Token);
+                                Check(observed.State == "recovering" && observed.Generation == baseGeneration + (responseLost ? 1 : 0),
+                                    responseLost ? "La reprise relit le transfert effectivement validé sous verrou" : "La reprise relit l'ancienne génération sous verrou");
+                                var advanced = await recoveryDb.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "recovering" && x.Generation == observed.Generation)
+                                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.Generation, observed.Generation + 1), timeout.Token);
+                                Check(advanced == 1, "La reprise enregistre la génération suivante sous verrou");
+                            }
+                            await using (var insert = new NpgsqlCommand("INSERT INTO public.synthetic_recovery_effects (event_id, execution_id) VALUES (@event, @execution)", recoveryTarget))
+                            {
+                                insert.Parameters.AddWithValue("event", uncertainEffectId);
+                                insert.Parameters.AddWithValue("execution", entry.ExecutionId);
+                                await insert.ExecuteNonQueryAsync(timeout.Token);
+                            }
+                            await using (var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock(7298106)", recoveryTarget))
+                                Check((bool)(await unlock.ExecuteScalarAsync(timeout.Token))!, "La reprise libère le verrou après écriture");
                         }
                         await using (var observer = Db())
-                            Check(await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.Generation == baseGeneration, timeout.Token) == 1, "La génération préparée reste invisible");
-                        Check(await TransferProxyCommand("ARM") == "ARMED", "Le proxy est prêt à intercepter la réponse COMMIT");
-                        var commitFailed = false;
-                        try { await tx.CommitAsync(timeout.Token); }
-                        catch (NpgsqlException) { commitFailed = true; }
-                        catch (InvalidOperationException) { commitFailed = true; }
-                        Check(commitFailed, "Le participant ne reçoit aucune confirmation du commit");
-                        Check(await TransferProxyCommand("WAIT") == "COMMIT_RESPONSE_INTERCEPTED", "La réponse COMMIT PostgreSQL a été interceptée");
-                    }
-                    Check(true, "Les sessions du transfert incertain sont fermées");
-                    await using (var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event", targetObserver))
-                    {
-                        count.Parameters.AddWithValue("event", uncertainEffectId);
-                        Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == 0, "Aucune écriture du transfert incertain n'est visible");
-                    }
-                    await using (var recoveryTarget = new NpgsqlConnection(targetConnection.ConnectionString))
-                    {
-                        await recoveryTarget.OpenAsync(timeout.Token);
-                        await using (var acquire = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", recoveryTarget))
-                            Check((bool)(await acquire.ExecuteScalarAsync(timeout.Token))!, "La reprise acquiert le verrou après fermeture de la session");
-                        await using (var recoveryDb = Db())
+                            Check(await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.Generation == baseGeneration + (responseLost ? 2 : 1), timeout.Token) == 1, "La génération de reprise est durable");
+                        await using (var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event AND execution_id = @execution", targetObserver))
                         {
-                            var observed = await recoveryDb.WorkerClaims.AsNoTracking().SingleAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId, timeout.Token);
-                            Check(observed.State == "recovering" && observed.Generation == baseGeneration + 1, "La reprise relit le transfert effectivement validé sous verrou");
-                            var advanced = await recoveryDb.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "recovering" && x.Generation == observed.Generation)
-                                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Generation, observed.Generation + 1), timeout.Token);
-                            Check(advanced == 1, "La reprise enregistre la génération suivante sous verrou");
+                            count.Parameters.AddWithValue("event", uncertainEffectId);
+                            count.Parameters.AddWithValue("execution", entry.ExecutionId);
+                            Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == 1, "Une seule écriture de reprise est visible indépendamment");
                         }
-                        await using (var insert = new NpgsqlCommand("INSERT INTO public.synthetic_recovery_effects (event_id, execution_id) VALUES (@event, @execution)", recoveryTarget))
-                        {
-                            insert.Parameters.AddWithValue("event", uncertainEffectId);
-                            insert.Parameters.AddWithValue("execution", entry.ExecutionId);
-                            await insert.ExecuteNonQueryAsync(timeout.Token);
-                        }
-                        await using (var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock(7298106)", recoveryTarget))
-                            Check((bool)(await unlock.ExecuteScalarAsync(timeout.Token))!, "La reprise libère le verrou après écriture");
                     }
-                    await using (var observer = Db())
-                        Check(await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.Generation == baseGeneration + 2, timeout.Token) == 1, "La génération de reprise est durable");
-                    await using (var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event AND execution_id = @execution", targetObserver))
+                    finally
                     {
-                        count.Parameters.AddWithValue("event", uncertainEffectId);
-                        count.Parameters.AddWithValue("execution", entry.ExecutionId);
-                        Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == 1, "Une seule écriture de reprise est visible indépendamment");
+                        if (!transferProxy.HasExited) { transferProxy.Kill(entireProcessTree: true); await transferProxy.WaitForExitAsync(); }
+                        var proxyError = await transferProxyError;
+                        if (!string.IsNullOrWhiteSpace(proxyError)) Console.Error.WriteLine("Proxy de transfert : " + proxyError);
                     }
-                }
-                finally
-                {
-                    if (!transferProxy.HasExited) { transferProxy.Kill(entireProcessTree: true); await transferProxy.WaitForExitAsync(); }
-                    var proxyError = await transferProxyError;
-                    if (!string.IsNullOrWhiteSpace(proxyError)) Console.Error.WriteLine("Proxy de transfert : " + proxyError);
+                    baseGeneration += responseLost ? 2 : 1;
                 }
             }
         }
