@@ -65,7 +65,7 @@ static async Task<string> GuardedSyntheticWrite(NpgsqlConnection target, string 
 
 try
 {
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(240));
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(360));
     await using var postgres = new PostgreSqlBuilder().WithImage("postgres:18.4").Build();
     await postgres.StartAsync(timeout.Token);
     await using var targetPostgres = new PostgreSqlBuilder().WithImage("postgres:18.4").Build();
@@ -692,11 +692,12 @@ try
                     }
                     baseGeneration += responseLost ? 2 : 1;
                 }
-                foreach (var targetCase in new[] { "absent", "present", "divergent" })
+                foreach (var (targetCase, resolutionCommitted) in new[] { ("absent", false), ("absent", true), ("present", false), ("present", true), ("divergent", false), ("divergent", true) })
                 {
                     var targetResponseLost = targetCase == "present";
                     var divergent = targetCase == "divergent";
                     Console.WriteLine(divergent ? "CAS — Ligne divergente après coupure avant commit cible" : targetResponseLost ? "CAS — Réponse du commit cible perdue après transfert" : "CAS — Coupure avant commit cible après transfert");
+                    Console.WriteLine(resolutionCommitted ? "RÉSOLUTION — Fermeture après commit" : "RÉSOLUTION — Fermeture avant commit");
                     var targetEffectId = Guid.NewGuid();
                     var divergentExecution = Guid.NewGuid();
                     await using (var intentDb = Db())
@@ -783,12 +784,47 @@ try
                             }
                             await using (var resolutionDb = Db())
                             {
+                                await using var resolutionTx = await resolutionDb.Database.BeginTransactionAsync(timeout.Token);
                                 var finalized = await resolutionDb.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.synthetic_target_intent SET disposition = {disposition}, checkpoint = {targetResponseLost} WHERE effect_id = {targetEffectId} AND execution_id = {entry.ExecutionId} AND disposition IS NULL AND checkpoint = false", timeout.Token);
-                                var repeated = await resolutionDb.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.synthetic_target_intent SET disposition = {disposition}, checkpoint = {targetResponseLost} WHERE effect_id = {targetEffectId} AND execution_id = {entry.ExecutionId} AND disposition IS NULL AND checkpoint = false", timeout.Token);
-                                Check(finalized == 1 && repeated == 0, divergent ? "Le conflit est enregistré une seule fois sans checkpoint" : targetResponseLost ? "La résolution prudente et le checkpoint sont enregistrés une seule fois" : "La disposition d'absence est enregistrée une seule fois sans checkpoint");
+                                Check(finalized == 1, "Disposition et checkpoint sont préparés dans une transaction");
+                                await using (var observer = Db())
+                                {
+                                    var pending = await observer.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.synthetic_target_intent WHERE effect_id = {0} AND disposition IS NULL AND checkpoint = false", targetEffectId).SingleAsync(timeout.Token);
+                                    Check(pending == 1, "La disposition non validée reste invisible indépendamment");
+                                }
+                                if (resolutionCommitted)
+                                {
+                                    await resolutionTx.CommitAsync(timeout.Token);
+                                    Check(true, "Le commit de la résolution est confirmé avant fermeture");
+                                }
                             }
-                            await using (var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock(7298106)", resolver))
-                                Check((bool)(await unlock.ExecuteScalarAsync(timeout.Token))!, "La résolution libère le verrou cible");
+                            // Closing the target session simulates resolver termination, not a process crash.
+                        }
+                        Check(true, resolutionCommitted ? "Sessions du résolveur fermées après commit" : "Sessions du résolveur fermées avant commit ; transaction annulée");
+                        await using (var retryResolver = new NpgsqlConnection(targetConnection.ConnectionString))
+                        {
+                            await retryResolver.OpenAsync(timeout.Token);
+                            await using (var acquire = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", retryResolver))
+                                Check((bool)(await acquire.ExecuteScalarAsync(timeout.Token))!, "La reprise acquiert le verrou cible après fermeture du résolveur");
+                            await using (var read = new NpgsqlCommand("SELECT execution_id FROM public.synthetic_recovery_effects WHERE event_id = @event", retryResolver))
+                            {
+                                read.Parameters.AddWithValue("event", targetEffectId);
+                                var actual = await read.ExecuteScalarAsync(timeout.Token);
+                                var rereadDisposition = actual is null ? "absent" : (Guid)actual == entry.ExecutionId ? "present_conforme_origine_incertaine" : "TARGET_CONFLICT";
+                                Check(rereadDisposition == disposition, "La reprise relit le même résultat cible sous verrou");
+                            }
+                            await using (var recoveryDb = Db())
+                            {
+                                var pending = await recoveryDb.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.synthetic_target_intent WHERE effect_id = {0} AND disposition IS NULL AND checkpoint = false", targetEffectId).SingleAsync(timeout.Token);
+                                var persisted = await recoveryDb.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM synapsia_admission_experiment.synthetic_target_intent WHERE effect_id = {0} AND execution_id = {1} AND disposition = {2} AND checkpoint = {3}", targetEffectId, entry.ExecutionId, disposition, targetResponseLost).SingleAsync(timeout.Token);
+                                Check(pending == (resolutionCommitted ? 0 : 1) && persisted == (resolutionCommitted ? 1 : 0), "L'état durable correspond à la frontière de commit du résolveur");
+                                var resumed = await recoveryDb.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.synthetic_target_intent SET disposition = {disposition}, checkpoint = {targetResponseLost} WHERE effect_id = {targetEffectId} AND execution_id = {entry.ExecutionId} AND disposition IS NULL AND checkpoint = false", timeout.Token);
+                                Check(resumed == (resolutionCommitted ? 0 : 1), "La reprise retrouve ou enregistre la disposition selon l'état durable");
+                                var repeated = await recoveryDb.Database.ExecuteSqlInterpolatedAsync($"UPDATE synapsia_admission_experiment.synthetic_target_intent SET disposition = {disposition}, checkpoint = {targetResponseLost} WHERE effect_id = {targetEffectId} AND execution_id = {entry.ExecutionId} AND disposition IS NULL AND checkpoint = false", timeout.Token);
+                                Check(repeated == 0, "Une répétition ne réapplique pas la disposition");
+                            }
+                            await using (var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock(7298106)", retryResolver))
+                                Check((bool)(await unlock.ExecuteScalarAsync(timeout.Token))!, "La reprise libère le verrou cible");
                         }
                         await using (var observer = Db())
                         {

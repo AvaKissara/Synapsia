@@ -120,7 +120,9 @@ Le transfert coordonné avec tentative non bloquante sur le verrou cible, puis r
 
 La fermeture des sessions du transfert avant ou après commit interne confirmé a été rapportée réussie sur Nyx au commit `60c9bc7`. La perte de réponse COMMIT du transfert suivie d'une reprise sous verrou a été rapportée réussie au commit `5fa36c1`. La coupure avant envoi du commit interne et la relecture de l'ancienne génération ont été rapportées réussies au commit `133723c`.
 
-La résolution d'une ligne conforme après interception de la réponse COMMIT cible a été rapportée réussie sur Nyx au commit `1fe9778` ; le cas absent après coupure avant commit a été rapporté réussi au commit `904611a`. Une extension à exécuter insère une ligne divergente depuis une session externe après cette coupure, puis vérifie sa classification `TARGET_CONFLICT` sans checkpoint et sa conservation. L'acteur externe synthétique n'acquiert pas le verrou ; le test ne couvre pas ici une course d'insertion pendant la transaction du worker, le crash du résolveur ou un service de reprise produit. Le proxy, l'intention et la résolution sont propres au test ; le fencing reste non qualifié.
+La résolution d'une ligne conforme après interception de la réponse COMMIT cible a été rapportée réussie sur Nyx au commit `1fe9778` ; le cas absent après coupure avant commit a été rapporté réussi au commit `904611a`. La classification d'une ligne divergente insérée par un acteur externe après coupure a été rapportée réussie au commit `72dc3ac`.
+
+Une extension à exécuter ferme les sessions du résolveur avant ou après commit confirmé de sa disposition pour chacun des trois résultats. La reprise reprend le verrou cible, relit la cible et l'état interne, puis retrouve ou enregistre la disposition sans la réappliquer. La fermeture est orchestrée dans le processus de test : elle ne simule ni crash de processus ni réponse COMMIT perdue. L'acteur externe synthétique n'acquiert pas le verrou ; le test ne couvre pas une course d'insertion pendant la transaction du worker ni un service de reprise produit. Le fencing reste non qualifié.
 
 ## Relais hébergé expérimental
 
