@@ -413,6 +413,49 @@ try
                     Check(generationAdvanced && (long)(await raceCount.ExecuteScalarAsync(timeout.Token))! == 1,
                         "La limite de la garde est confirmée par lecture indépendante de la cible");
                 }
+                Console.WriteLine("CAS — Transfert coordonné par le verrou cible");
+                var coordinatedEffectId = Guid.NewGuid();
+                var deniedEffectId = Guid.NewGuid();
+                async Task AttemptTransferWhileWriterHoldsLock()
+                {
+                    await using var tryTake = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", holder);
+                    Check(!(bool)(await tryTake.ExecuteScalarAsync(timeout.Token))!, "Le transfert coordonné ne prend pas le verrou détenu par le premier acteur");
+                    await using var verify = Db();
+                    Check(await verify.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.Generation == 3, timeout.Token) == 1,
+                        "La génération reste inchangée pendant le refus du verrou");
+                }
+                Check(await GuardedSyntheticWrite(writer, direct.ConnectionString, entry.Id, entry.ExecutionId, 3, timeout.Token, AttemptTransferWhileWriterHoldsLock, coordinatedEffectId) == "written",
+                    "Le premier acteur écrit sous verrou avec la génération courante");
+                await using (var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event AND execution_id = @execution", targetObserver))
+                {
+                    count.Parameters.AddWithValue("event", coordinatedEffectId);
+                    count.Parameters.AddWithValue("execution", entry.ExecutionId);
+                    Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == 1, "L'écriture précédant le transfert est visible indépendamment");
+                }
+                await using (var acquireTransfer = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", holder))
+                    Check((bool)(await acquireTransfer.ExecuteScalarAsync(timeout.Token))!, "Le transfert acquiert le verrou après libération");
+                try
+                {
+                    await using var changer = Db();
+                    var changed = await changer.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "recovering" && x.Generation == 3)
+                        .ExecuteUpdateAsync(s => s.SetProperty(x => x.Generation, 4), timeout.Token);
+                    Check(changed == 1, "Le transfert sous verrou avance la génération");
+                }
+                finally
+                {
+                    await using var unlockTransfer = new NpgsqlCommand("SELECT pg_advisory_unlock(7298106)", holder);
+                    if (!(bool)(await unlockTransfer.ExecuteScalarAsync(timeout.Token))!) throw new InvalidOperationException("Verrou du transfert non libéré");
+                }
+                await using (var verify = Db())
+                    Check(await verify.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.Generation == 4, timeout.Token) == 1,
+                        "La nouvelle génération est visible indépendamment");
+                Check(await GuardedSyntheticWrite(writer, direct.ConnectionString, entry.Id, entry.ExecutionId, 3, timeout.Token, effectId: deniedEffectId) == "authority_denied",
+                    "Après transfert, la garde refuse l'ancienne génération");
+                await using (var count = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event", targetObserver))
+                {
+                    count.Parameters.AddWithValue("event", deniedEffectId);
+                    Check((long)(await count.ExecuteScalarAsync(timeout.Token))! == 0, "Aucun effet cible avec l'ancienne génération après transfert");
+                }
             }
         }
         finally

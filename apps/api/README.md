@@ -114,7 +114,9 @@ Une extension ajoute une seconde base PostgreSQL cible temporaire et une garde p
 
 La garde séquentielle a été rapportée réussie sur Nyx au commit `a8fac29`. La terminaison de la session propriétaire et le refus d'une autorisation liée à son instance de connexion et son PID sur une nouvelle session ont été rapportés réussis au commit `b6b027b`. Cette autorisation et son contrôle existent seulement dans le test ; aucune reconnexion automatique ou garantie de fencing produit n'est démontrée.
 
-Une extension à exécuter orchestre une modification de génération dans la base interne après la lecture par la garde mais avant son insertion cible. Cette modification synthétique contourne volontairement toute coordination par verrou cible. Le test cherche à montrer qu'une lecture unique de génération ne suffit pas à empêcher une écriture ensuite périmée ; il ne représente pas une course entre acteurs respectant le protocole de verrouillage cible. Un second identifiant synthétique distingue cette insertion de l'écriture témoin déjà effectuée.
+Le changement de génération non coordonné après lecture et avant insertion, avec écriture malgré l'autorité devenue périmée, a été rapporté réussi sur Nyx au commit `727e9ce`. Cette modification synthétique contourne volontairement le verrou cible ; elle ne représente pas une course entre acteurs respectant le protocole de verrouillage cible.
+
+Une extension à exécuter teste un transfert coordonné : une tentative non bloquante d'acquisition du verrou échoue pendant l'écriture du premier acteur, puis le transfert prend le verrou et avance la génération après libération. Une tentative ultérieure avec l'ancienne génération est refusée. Les acteurs, les identifiants de lignes et le transfert sont synthétiques et orchestrés par le test ; celui-ci ne qualifie ni attente bloquante, ni perte de session au milieu du transfert, ni fencing produit.
 
 ## Relais hébergé expérimental
 
