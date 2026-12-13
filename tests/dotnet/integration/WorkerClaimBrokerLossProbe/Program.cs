@@ -47,22 +47,27 @@ try
         Check(await setup.Database.EnsureCreatedAsync(timeout.Token), "Schéma expérimental initialisé");
         setup.Slots.Add(new GlobalSlot { Id = 1 });
         setup.Approvals.AddRange(
-            new Approval { OrganizationId = "org", Id = "approval-before", RevisionId = "revision-before" },
-            new Approval { OrganizationId = "org", Id = "approval-after", RevisionId = "revision-after" });
+            new Approval { OrganizationId = "org", Id = "approval-before-commit", RevisionId = "revision-before-commit" },
+            new Approval { OrganizationId = "org", Id = "approval-before-rollback", RevisionId = "revision-before-rollback" },
+            new Approval { OrganizationId = "org", Id = "approval-after-commit", RevisionId = "revision-after-commit" },
+            new Approval { OrganizationId = "org", Id = "approval-after-rollback", RevisionId = "revision-after-rollback" });
         await setup.SaveChangesAsync(timeout.Token);
     }
     var secret = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 
-    foreach (var afterCommit in new[] { false, true })
+    var firstScenario = true;
+    foreach (var (afterCommit, rollbackRecovery) in new[] { (false, false), (false, true), (true, false), (true, true) })
     {
-        var suffix = afterCommit ? "after" : "before";
+        var suffix = (afterCommit ? "after" : "before") + (rollbackRecovery ? "-rollback" : "-commit");
         Console.WriteLine(afterCommit ? "CAS — Réponse COMMIT PostgreSQL interceptée" : "CAS — Coupure PostgreSQL avant COMMIT");
-        if (afterCommit)
+        Console.WriteLine(rollbackRecovery ? "REPRISE — Annulation de la première transaction" : "REPRISE — Commit de la première transaction");
+        if (!firstScenario)
         {
             await using var reset = Db();
             (await reset.Slots.SingleAsync(timeout.Token)).ExecutionId = null; // Only the disposable test DB.
             await reset.SaveChangesAsync(timeout.Token);
         }
+        firstScenario = false;
         AdmissionResult admission;
         await using (var db = Db()) admission = await new PostgresAdmissionService(db).AdmitAsync(new("org", "request-" + suffix, "revision-" + suffix, "approval-" + suffix), timeout.Token);
         Check(admission.Outcome == AdmissionOutcome.Accepted && admission.ExecutionId is not null, "Admission synthétique persistée");
@@ -255,8 +260,19 @@ try
                 await using (var observer = Db())
                     Check(await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1, timeout.Token) == 1,
                         "La reprise non validée reste invisible sur une connexion indépendante");
-                await transaction.CommitAsync(timeout.Token);
-                Check(await concurrent.WaitAsync(timeout.Token) == 0, "La seconde reprise ne transfère pas à nouveau le travail");
+                if (rollbackRecovery)
+                {
+                    await transaction.RollbackAsync(timeout.Token);
+                    Check(await concurrent.WaitAsync(timeout.Token) == 1, "Après rollback de la première reprise, la seconde reprend le travail");
+                }
+                else
+                {
+                    await transaction.CommitAsync(timeout.Token);
+                    Check(await concurrent.WaitAsync(timeout.Token) == 0, "La seconde reprise ne transfère pas à nouveau le travail");
+                }
+                var repeated = await second.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.State, "recovering").SetProperty(x => x.Generation, 2), timeout.Token);
+                Check(repeated == 0, "Une répétition ne reprend pas une seconde fois le travail");
             }
             await using (var observer = Db())
                 Check(await observer.WorkerInbox.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId, timeout.Token) == 1
