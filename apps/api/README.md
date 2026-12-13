@@ -98,7 +98,15 @@ Le cas de réponse HTTP perdue a été rapporté réussi sur Nyx au commit `cdde
 dotnet run --project tests/dotnet/integration/WorkerClaimCommitLossProbe/WorkerClaimCommitLossProbe.csproj -- scripts/experimental/spike02_proxy_control.py
 ```
 
-Ce nouveau test reste à exécuter. Il ne couvre ni RabbitMQ ni un worker Python réel ; la redélivrance après perte HTTP est couverte séparément. Les deux expériences ne prouvent pas ensemble la qualification complète du protocole.
+Les deux cas ont été rapportés réussis sur Nyx au commit `18051c2`. Ils ne couvrent ni RabbitMQ ni un worker Python réel.
+
+Un nouvel essai réunit les deux coupures PostgreSQL et une livraison RabbitMQ au worker Python. Après l'échec de sa commande HTTP et la fin du worker, le test observe la redélivrance et répète la commande via une nouvelle API, puis acquitte lui-même le message. Il contrôle l'unicité de l'inbox et de la prise en charge :
+
+```bash
+dotnet run --project tests/dotnet/integration/WorkerClaimBrokerLossProbe/WorkerClaimBrokerLossProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_dotnet_worker.py scripts/experimental/spike02_proxy_control.py
+```
+
+Ce scénario est compilé mais reste à exécuter sur Nyx. Il utilise des conteneurs temporaires et un proxy PostgreSQL local sans TLS. La reprise et l'acquittement de la redélivrance sont orchestrés par le test ; le protocole complet reste non qualifié.
 
 ## Relais hébergé expérimental
 
