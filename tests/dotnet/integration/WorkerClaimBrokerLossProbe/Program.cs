@@ -2,8 +2,6 @@ using System.Data.Common;
 using RabbitMQ.Client;
 using Testcontainers.RabbitMq;
 using System.Diagnostics;
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -54,7 +52,6 @@ try
         await setup.SaveChangesAsync(timeout.Token);
     }
     var secret = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
-    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
 
     foreach (var afterCommit in new[] { false, true })
     {
@@ -113,6 +110,8 @@ try
             worker.StartInfo.Environment["SYNAPSIA_PROBE_BROKER"] = rabbit.GetConnectionString();
             worker.StartInfo.Environment["SYNAPSIA_PROBE_CLAIM_URL"] = url;
             worker.StartInfo.Environment["SYNAPSIA_PROBE_WORKER_SECRET"] = secret;
+            worker.StartInfo.Environment["SYNAPSIA_PROBE_BARRIER"] = "";
+            worker.StartInfo.Environment["SYNAPSIA_PROBE_DELIVERY_DETAILS"] = "";
             if (!worker.Start()) throw new InvalidOperationException("Démarrage du worker impossible");
             var workerError = worker.StandardError.ReadToEndAsync(timeout.Token);
             try
@@ -159,23 +158,41 @@ try
             ExperimentalWorkerEndpoint.Map(retryApi, secret);
             await retryApi.StartAsync(timeout.Token);
             var retryUrl = retryApi.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single() + "/internal/experimental/v1/claims";
-            BasicGetResult? redelivery = null;
-            while (redelivery is null)
+            while ((await channel.QueueDeclarePassiveAsync(queue, timeout.Token)).MessageCount == 0)
             {
                 timeout.Token.ThrowIfCancellationRequested();
-                redelivery = await channel.BasicGetAsync(queue, autoAck: false, cancellationToken: timeout.Token);
-                if (redelivery is null) await Task.Delay(50, timeout.Token);
+                await Task.Delay(50, timeout.Token);
             }
-            Check(redelivery.Redelivered && redelivery.BasicProperties.MessageId == entry.Id.ToString(), "Message non acquitté redélivré avec le même identifiant");
-            using (var payload = JsonDocument.Parse(redelivery.Body))
-                Check(payload.RootElement.GetProperty("eventId").GetGuid() == entry.Id && payload.RootElement.GetProperty("executionId").GetGuid() == entry.ExecutionId, "Contenu de la redélivrance conforme");
-            using var retry = new HttpRequestMessage(HttpMethod.Post, retryUrl) { Content = JsonContent.Create(new { eventId = entry.Id, executionId = entry.ExecutionId }) };
-            retry.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
-            using var retryResponse = await http.SendAsync(retry, timeout.Token);
-            using var result = JsonDocument.Parse(await retryResponse.Content.ReadAsStringAsync(timeout.Token));
-            Check(retryResponse.IsSuccessStatusCode && result.RootElement.GetProperty("status").GetString() == (afterCommit ? "existing" : "created"),
-                "La répétition retrouve ou crée la prise en charge selon le commit durable");
-            await channel.BasicAckAsync(redelivery.DeliveryTag, multiple: false, cancellationToken: timeout.Token);
+            using var retryWorker = new Process { StartInfo = new ProcessStartInfo(args[0])
+            {
+                UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+            } };
+            retryWorker.StartInfo.ArgumentList.Add(args[1]);
+            retryWorker.StartInfo.ArgumentList.Add(queue);
+            retryWorker.StartInfo.Environment["SYNAPSIA_PROBE_BROKER"] = rabbit.GetConnectionString();
+            retryWorker.StartInfo.Environment["SYNAPSIA_PROBE_CLAIM_URL"] = retryUrl;
+            retryWorker.StartInfo.Environment["SYNAPSIA_PROBE_WORKER_SECRET"] = secret;
+            retryWorker.StartInfo.Environment["SYNAPSIA_PROBE_BARRIER"] = "";
+            retryWorker.StartInfo.Environment["SYNAPSIA_PROBE_DELIVERY_DETAILS"] = "1";
+            if (!retryWorker.Start()) throw new InvalidOperationException("Démarrage du worker de reprise impossible");
+            var retryError = retryWorker.StandardError.ReadToEndAsync(timeout.Token);
+            try
+            {
+                var delivered = await retryWorker.StandardOutput.ReadLineAsync(timeout.Token);
+                Check(delivered is not null && delivered.StartsWith("DELIVERY ", StringComparison.Ordinal), "Le second worker reçoit une livraison");
+                using (var payload = JsonDocument.Parse(delivered![9..]))
+                    Check(payload.RootElement.GetProperty("eventId").GetGuid() == entry.Id && payload.RootElement.GetProperty("executionId").GetGuid() == entry.ExecutionId, "Identités de la redélivrance vérifiées");
+                Check(await retryWorker.StandardOutput.ReadLineAsync(timeout.Token) == "REDELIVERED true", "RabbitMQ signale une redélivrance au second worker");
+                Check(await retryWorker.StandardOutput.ReadLineAsync(timeout.Token) == "CLAIM_ACCEPTED", "La commande de prise en charge est confirmée au second worker");
+                Check(await retryWorker.StandardOutput.ReadLineAsync(timeout.Token) == (afterCommit ? "CLAIM_STATUS existing" : "CLAIM_STATUS created"), "La commande retrouve ou crée la prise en charge selon le commit durable");
+                Check(await retryWorker.StandardOutput.ReadLineAsync(timeout.Token) == "ACK_PROCESSED", "L'acquittement du second worker est traité par le broker");
+            }
+            finally
+            {
+                if (!retryWorker.HasExited) { retryWorker.Kill(entireProcessTree: true); await retryWorker.WaitForExitAsync(); }
+                var error = await retryError;
+                if (!string.IsNullOrWhiteSpace(error)) Console.Error.WriteLine("Worker de reprise : " + error);
+            }
             await channel.QueueDeclarePassiveAsync(queue, timeout.Token);
             Check(await channel.BasicGetAsync(queue, autoAck: false, cancellationToken: timeout.Token) is null, "Aucune livraison supplémentaire");
             await retryApi.StopAsync(timeout.Token);

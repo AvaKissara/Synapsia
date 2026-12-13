@@ -106,7 +106,7 @@ Un nouvel essai réunit les deux coupures PostgreSQL et une livraison RabbitMQ a
 dotnet run --project tests/dotnet/integration/WorkerClaimBrokerLossProbe/WorkerClaimBrokerLossProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_dotnet_worker.py scripts/experimental/spike02_proxy_control.py
 ```
 
-Ce scénario est compilé mais reste à exécuter sur Nyx. Il utilise des conteneurs temporaires et un proxy PostgreSQL local sans TLS. La reprise et l'acquittement de la redélivrance sont orchestrés par le test ; le protocole complet reste non qualifié.
+Le scénario initial, avec reprise et acquittement orchestrés par le test, a été rapporté réussi sur Nyx au commit `32889b6`. L'extension préparée confie la redélivrance à un second worker Python : elle vérifie le marqueur RabbitMQ de redélivrance, le statut de la commande et son acquittement. Cette extension reste à exécuter sur Nyx. Le test démarre les processus et l'API de reprise ; il utilise des conteneurs temporaires et un proxy PostgreSQL local sans TLS. Le protocole complet reste non qualifié.
 
 ## Relais hébergé expérimental
 

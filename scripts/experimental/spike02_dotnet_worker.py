@@ -25,6 +25,8 @@ def main():
         if payload["eventId"] != properties.message_id or not payload["executionId"]:
             raise RuntimeError("Identité du message incohérente")
         print("DELIVERY " + json.dumps(payload, separators=(",", ":")), flush=True)
+        if os.environ.get("SYNAPSIA_PROBE_DELIVERY_DETAILS") == "1":
+            print("REDELIVERED " + str(method.redelivered).lower(), flush=True)
         if os.environ.get("SYNAPSIA_PROBE_BARRIER") == "before_claim":
             print("READY_BEFORE_CLAIM", flush=True)
             sys.stdin.readline()
@@ -39,6 +41,8 @@ def main():
             if result.get("status") not in ("created", "existing"):
                 raise RuntimeError("Prise en charge non confirmée")
             print("CLAIM_ACCEPTED", flush=True)
+            if os.environ.get("SYNAPSIA_PROBE_DELIVERY_DETAILS") == "1":
+                print("CLAIM_STATUS " + result["status"], flush=True)
         elif sys.stdin.readline().strip() != "CLAIM_COMMITTED":
             raise RuntimeError("Prise en charge non confirmée")
         if os.environ.get("SYNAPSIA_PROBE_BARRIER") == "before_ack":
