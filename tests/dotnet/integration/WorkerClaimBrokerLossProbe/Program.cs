@@ -36,7 +36,7 @@ static async Task<bool> WriteWithSessionAuthorization(NpgsqlConnection current, 
     return true;
 }
 // Test-only guard: session lock remains held through the authority read and insert.
-static async Task<string> GuardedSyntheticWrite(NpgsqlConnection target, string internalConnection, Guid eventId, Guid executionId, int generation, CancellationToken token)
+static async Task<string> GuardedSyntheticWrite(NpgsqlConnection target, string internalConnection, Guid eventId, Guid executionId, int generation, CancellationToken token, Func<Task>? afterAuthorityRead = null, Guid? effectId = null)
 {
     await using var take = new NpgsqlCommand("SELECT pg_try_advisory_lock(7298106)", target);
     if (!(bool)(await take.ExecuteScalarAsync(token))!) return "lock_busy";
@@ -49,8 +49,9 @@ static async Task<string> GuardedSyntheticWrite(NpgsqlConnection target, string 
         authority.Parameters.AddWithValue("execution", executionId);
         authority.Parameters.AddWithValue("generation", generation);
         if ((long)(await authority.ExecuteScalarAsync(token))! != 1) return "authority_denied";
+        if (afterAuthorityRead is not null) await afterAuthorityRead();
         await using var insert = new NpgsqlCommand("INSERT INTO public.synthetic_recovery_effects (event_id, execution_id) VALUES (@event, @execution)", target);
-        insert.Parameters.AddWithValue("event", eventId);
+        insert.Parameters.AddWithValue("event", effectId ?? eventId);
         insert.Parameters.AddWithValue("execution", executionId);
         await insert.ExecuteNonQueryAsync(token);
         return "written";
@@ -390,6 +391,28 @@ try
                 }
                 Check(await GuardedSyntheticWrite(writer, direct.ConnectionString, entry.Id, entry.ExecutionId, 2, timeout.Token) == "written", "La garde autorise l'écriture avec verrou et génération courante");
                 Check(await CountTarget() == 1, "Une seule écriture synthétique est visible indépendamment");
+                Console.WriteLine("CAS — Changement d'autorité après lecture sans coordination cible");
+                var raceEffectId = Guid.NewGuid();
+                var generationAdvanced = false;
+                async Task AdvanceGenerationWithoutTargetLock()
+                {
+                    await using var changer = Db();
+                    var changed = await changer.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "recovering" && x.Generation == 2)
+                        .ExecuteUpdateAsync(s => s.SetProperty(x => x.Generation, 3), timeout.Token);
+                    Check(changed == 1, "La génération interne est modifiée après la lecture, sans acquérir le verrou cible");
+                    await using var verify = Db();
+                    generationAdvanced = await verify.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.Generation == 3, timeout.Token) == 1;
+                    Check(generationAdvanced, "La nouvelle génération est visible indépendamment avant l'écriture");
+                }
+                Check(await GuardedSyntheticWrite(writer, direct.ConnectionString, entry.Id, entry.ExecutionId, 2, timeout.Token, AdvanceGenerationWithoutTargetLock, raceEffectId) == "written",
+                    "La garde à lecture unique écrit malgré le changement de génération");
+                await using (var raceCount = new NpgsqlCommand("SELECT count(*) FROM public.synthetic_recovery_effects WHERE event_id = @event AND execution_id = @execution", targetObserver))
+                {
+                    raceCount.Parameters.AddWithValue("event", raceEffectId);
+                    raceCount.Parameters.AddWithValue("execution", entry.ExecutionId);
+                    Check(generationAdvanced && (long)(await raceCount.ExecuteScalarAsync(timeout.Token))! == 1,
+                        "La limite de la garde est confirmée par lecture indépendante de la cible");
+                }
             }
         }
         finally
