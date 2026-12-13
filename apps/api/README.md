@@ -118,7 +118,9 @@ Le changement de génération non coordonné après lecture et avant insertion, 
 
 Le transfert coordonné avec tentative non bloquante sur le verrou cible, puis refus de l'ancienne génération après transfert, a été rapporté réussi sur Nyx au commit `5d0b9e3`. La perte de la session propriétaire avant transfert, suivie du refus de l'ancienne session et de l'ancienne génération, a été rapportée réussie au commit `c5e65ea`.
 
-La fermeture des sessions du transfert avant ou après commit interne confirmé a été rapportée réussie sur Nyx au commit `60c9bc7`. La perte de réponse COMMIT du transfert suivie d'une reprise sous verrou a été rapportée réussie au commit `5fa36c1`. Une extension à exécuter coupe aussi le canal interne avant envoi du commit et vérifie que la reprise relit l'ancienne génération sous verrou. Le proxy et la fermeture restent orchestrés dans le processus de test : aucun crash de processus ou service de reprise produit n'est démontré. Les acteurs et les gardes sont synthétiques ; le fencing produit reste non qualifié.
+La fermeture des sessions du transfert avant ou après commit interne confirmé a été rapportée réussie sur Nyx au commit `60c9bc7`. La perte de réponse COMMIT du transfert suivie d'une reprise sous verrou a été rapportée réussie au commit `5fa36c1`. La coupure avant envoi du commit interne et la relecture de l'ancienne génération ont été rapportées réussies au commit `133723c`.
+
+Une extension à exécuter persiste une intention synthétique, intercepte la réponse COMMIT d'une insertion cible et résout la ligne conforme sous verrou sans réinsertion. Elle enregistre une disposition d'origine incertaine et un checkpoint dans une même mise à jour, puis vérifie la répétition et l'état indépendant. Le proxy, l'intention et la résolution sont propres au test ; celui-ci ne couvre pas ici le cas cible absent ou divergent, ni le crash du résolveur, ni un service de reprise produit. Le fencing reste non qualifié.
 
 ## Relais hébergé expérimental
 
