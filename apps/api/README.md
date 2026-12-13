@@ -106,7 +106,9 @@ Un nouvel essai réunit les deux coupures PostgreSQL et une livraison RabbitMQ a
 dotnet run --project tests/dotnet/integration/WorkerClaimBrokerLossProbe/WorkerClaimBrokerLossProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_dotnet_worker.py scripts/experimental/spike02_proxy_control.py
 ```
 
-Le scénario initial, avec reprise et acquittement orchestrés par le test, a été rapporté réussi sur Nyx au commit `32889b6`. La redélivrance suivie d'un acquittement par un second worker Python a été rapportée réussie au commit `6c2848a`. Une nouvelle extension interrompt ce deuxième worker après confirmation de la prise en charge et avant acquittement, puis vérifie qu'un troisième worker retrouve la prise en charge et acquitte la nouvelle redélivrance. Elle reste à exécuter sur Nyx. Le test démarre les processus et l'API de reprise ; il utilise des conteneurs temporaires et un proxy PostgreSQL local sans TLS. Le protocole complet reste non qualifié.
+Le scénario initial, avec reprise et acquittement orchestrés par le test, a été rapporté réussi sur Nyx au commit `32889b6`. La redélivrance suivie d'un acquittement par un second worker Python a été rapportée réussie au commit `6c2848a`. L'interruption du deuxième worker avant acquittement suivie d'une nouvelle redélivrance acquittée par un troisième a été rapportée réussie au commit `0e5b3cf`.
+
+Une extension à exécuter sur Nyx interrompt le troisième worker après acquittement et simule la reprise de son travail par mise à jour conditionnelle en base interne. Elle vérifie la génération et l'unicité après répétition, sans nouvelle livraison. Cette reprise est orchestrée par le test : elle ne démontre ni service de récupération produit, ni détection de fin, ni autorité ou écriture cible. Le test démarre les processus et l'API ; il utilise des conteneurs temporaires et un proxy PostgreSQL local sans TLS. Le protocole complet reste non qualifié.
 
 ## Relais hébergé expérimental
 

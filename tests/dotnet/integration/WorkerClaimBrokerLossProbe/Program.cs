@@ -188,7 +188,12 @@ try
                     Check(await retryWorker.StandardOutput.ReadLineAsync(timeout.Token) == "CLAIM_ACCEPTED", "La commande de prise en charge est confirmée au worker");
                     Check(await retryWorker.StandardOutput.ReadLineAsync(timeout.Token) == (finalWorker || afterCommit ? "CLAIM_STATUS existing" : "CLAIM_STATUS created"), "La commande retrouve ou crée la prise en charge selon le commit durable");
                     if (finalWorker)
+                    {
                         Check(await retryWorker.StandardOutput.ReadLineAsync(timeout.Token) == "ACK_PROCESSED", "L'acquittement du troisième worker est traité par le broker");
+                        retryWorker.Kill(entireProcessTree: true);
+                        await retryWorker.WaitForExitAsync(timeout.Token);
+                        Check(retryWorker.HasExited, "Fin du troisième worker confirmée après acquittement");
+                    }
                     else
                     {
                         Check(await retryWorker.StandardOutput.ReadLineAsync(timeout.Token) == "READY_BEFORE_ACK", "Le second worker attend avant acquittement");
@@ -217,6 +222,24 @@ try
                 Check(await observer.WorkerInbox.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId, timeout.Token) == 1
                       && await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId, timeout.Token) == 1,
                     "Une seule entrée inbox et une seule prise en charge persistées");
+            Console.WriteLine("CAS — Reprise synthétique après acquittement et fin confirmée");
+            await using (var observer = Db())
+                Check(await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1, timeout.Token) == 1,
+                    "Le travail pris en charge reste durable après la fin du worker");
+            await using (var recovery = Db())
+            {
+                var recovered = await recovery.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.State, "recovering").SetProperty(x => x.Generation, 2), timeout.Token);
+                var repeated = await recovery.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.State, "recovering").SetProperty(x => x.Generation, 2), timeout.Token);
+                Check(recovered == 1 && repeated == 0, "La reprise synthétique avance une seule fois la génération");
+            }
+            await using (var observer = Db())
+                Check(await observer.WorkerInbox.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId, timeout.Token) == 1
+                      && await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "recovering" && x.Generation == 2, timeout.Token) == 1
+                      && await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id, timeout.Token) == 1,
+                    "Une seule entrée inbox et un seul travail en reprise sont persistés");
+            Check(await channel.BasicGetAsync(queue, autoAck: false, cancellationToken: timeout.Token) is null, "La reprise ne dépend d'aucune nouvelle livraison");
         }
         finally
         {
@@ -225,7 +248,7 @@ try
             if (!string.IsNullOrWhiteSpace(error)) Console.Error.WriteLine("Proxy : " + error);
         }
     }
-    Console.WriteLine("Redélivrance après commit incertain expérimentale ; protocole complet non qualifié.");
+    Console.WriteLine("Redélivrance et reprise synthétiques ; autorité cible et protocole complet non qualifiés.");
     return 0;
 }
 catch (Exception error)
