@@ -4,18 +4,18 @@ using System.Diagnostics;
 namespace Synapsia.Infrastructure.Admission;
 
 // Test-only, in-memory supervisor. Registration is a trusted assertion by the
-// caller that this process owns this work; WorkerClaim does not persist an owner.
+// caller that this process corresponds to the persisted attempt identifier.
 // A restart loses registrations and fails closed. This is not a security boundary.
 public sealed class ExperimentalSupervisedRecovery(ExperimentalWorkerRecovery recovery)
 {
-    private sealed record Registration(Guid EventId, Guid ExecutionId, long Generation, Process Owner);
+    private sealed record Registration(Guid EventId, Guid ExecutionId, long Generation, Guid AttemptId, Process Owner);
     private readonly Dictionary<Guid, Registration> registrations = new();
     private readonly object sync = new();
 
-    public Guid RegisterLiveOwner(Guid eventId, Guid executionId, long generation, Process owner)
+    public Guid RegisterLiveOwner(Guid eventId, Guid executionId, long generation, Guid attemptId, Process owner)
     {
         ArgumentNullException.ThrowIfNull(owner);
-        if (eventId == Guid.Empty || executionId == Guid.Empty || generation < 1 || generation == long.MaxValue)
+        if (eventId == Guid.Empty || executionId == Guid.Empty || attemptId == Guid.Empty || generation < 1 || generation == long.MaxValue)
             throw new ArgumentException("Identité ou génération invalide.");
         try
         {
@@ -28,7 +28,7 @@ public sealed class ExperimentalSupervisedRecovery(ExperimentalWorkerRecovery re
             if (registrations.Values.Any(x => x.EventId == eventId))
                 throw new InvalidOperationException("Un propriétaire est déjà enregistré pour cet événement.");
             var ticket = Guid.NewGuid();
-            registrations.Add(ticket, new(eventId, executionId, generation, owner));
+            registrations.Add(ticket, new(eventId, executionId, generation, attemptId, owner));
             return ticket;
         }
     }
@@ -46,6 +46,6 @@ public sealed class ExperimentalSupervisedRecovery(ExperimentalWorkerRecovery re
         }
         catch (InvalidOperationException) { return WorkerRecoveryResult.Rejected; }
         catch (Win32Exception) { return WorkerRecoveryResult.Rejected; }
-        return await recovery.RecoverAfterConfirmedExitAsync(eventId, executionId, generation, true, token);
+        return await recovery.RecoverAfterConfirmedExitForAttemptAsync(eventId, executionId, generation, registration.AttemptId, true, token);
     }
 }
