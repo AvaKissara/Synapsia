@@ -12,12 +12,15 @@ public static class LocalCsvImport
     private const long MaxFileBytes = 52_428_800;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private sealed record SourceInfo(Guid Id, string Sha256, long SizeBytes, string Delimiter, JsonElement Inspection);
+    private sealed class InspectorUnavailableException(string reason) : Exception(reason);
 
     public static void Map(WebApplication app)
     {
-        var root = Path.GetFullPath(app.Configuration["CsvImport:StoragePath"] ?? Path.Combine(Directory.GetCurrentDirectory(), ".local", "sources"));
+        var repositoryRoot = FindRepositoryRoot(app.Environment.ContentRootPath) ?? FindRepositoryRoot(Directory.GetCurrentDirectory());
+        var defaultRoot = repositoryRoot ?? Directory.GetCurrentDirectory();
+        var root = Path.GetFullPath(app.Configuration["CsvImport:StoragePath"] ?? Path.Combine(defaultRoot, ".local", "sources"));
         var python = app.Configuration["CsvImport:Python"] ?? "python3";
-        var inspector = Path.GetFullPath(app.Configuration["CsvImport:Inspector"] ?? Path.Combine(Directory.GetCurrentDirectory(), "scripts", "functional", "csv_inspect.py"));
+        var inspector = Path.GetFullPath(app.Configuration["CsvImport:Inspector"] ?? Path.Combine(defaultRoot, "scripts", "functional", "csv_inspect.py"));
 
         app.MapGet("/", async (HttpContext http, IWebHostEnvironment env) =>
         {
@@ -82,7 +85,17 @@ public static class LocalCsvImport
                 return Results.Created($"/api/local/sources/{id:D}", info);
             }
             catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested) { throw; }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or System.ComponentModel.Win32Exception)
+            catch (InspectorUnavailableException error)
+            {
+                app.Logger.LogError("CSV inspector unavailable: {Reason}", error.Message);
+                return Results.Json(new { error = "csv_inspector_unavailable" }, statusCode: 503);
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                app.Logger.LogError("CSV inspector unavailable: interpreter could not start");
+                return Results.Json(new { error = "csv_inspector_unavailable" }, statusCode: 503);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
             {
                 app.Logger.LogError("CSV import failed: {ErrorType}", error.GetType().Name);
                 return Results.Problem("Impossible d'importer le fichier.", statusCode: 500);
@@ -118,6 +131,17 @@ public static class LocalCsvImport
         });
     }
 
+    private static string? FindRepositoryRoot(string start)
+    {
+        DirectoryInfo? directory = new DirectoryInfo(Path.GetFullPath(start));
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "scripts", "functional", "csv_inspect.py"))) return directory.FullName;
+            directory = directory.Parent;
+        }
+        return null;
+    }
+
     private static bool IsLocal(HttpContext http)
     {
         if (http.Connection.RemoteIpAddress is not IPAddress address || !IPAddress.IsLoopback(address)) return false;
@@ -133,6 +157,7 @@ public static class LocalCsvImport
 
     private static async Task<JsonDocument> Inspect(string python, string script, string path, string delimiter, CancellationToken token)
     {
+        if (!File.Exists(script)) throw new InspectorUnavailableException("script missing");
         using var process = new Process { StartInfo = new ProcessStartInfo(python)
         {
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -149,7 +174,7 @@ public static class LocalCsvImport
             await process.WaitForExitAsync(token);
             var text = await stdout;
             await stderr;
-            if (process.ExitCode != 0) throw new InvalidOperationException("CSV inspector failed");
+            if (process.ExitCode != 0) throw new InspectorUnavailableException($"exit code {process.ExitCode}");
             return JsonDocument.Parse(text);
         }
         finally

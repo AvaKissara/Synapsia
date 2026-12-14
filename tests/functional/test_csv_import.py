@@ -74,8 +74,8 @@ class LocalImportTests(unittest.TestCase):
         environment = os.environ.copy()
         environment["CsvImport__StoragePath"] = cls.temp.name
         environment["CsvImport__Python"] = sys.executable
-        environment["CsvImport__Inspector"] = str(INSPECTOR)
-        cls.process = subprocess.Popen(["dotnet", "run", "--no-build", "--project", str(API), "--urls", cls.base], cwd=ROOT, env=environment,
+        environment.pop("CsvImport__Inspector", None)
+        cls.process = subprocess.Popen(["dotnet", "run", "--no-build", "--project", str(API), "--urls", cls.base], cwd=cls.temp.name, env=environment,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(150):
             if cls.process.poll() is not None:
