@@ -168,10 +168,16 @@ Un essai séparé oppose deux transferts supervisés vers des tentatives différ
 dotnet run --project tests/dotnet/integration/WorkerHandoffRaceProbe/WorkerHandoffRaceProbe.csproj -- .local/contract-python/bin/python
 ```
 
-Les deux issues de cette concurrence ont été rapportées réussies sur Nyx au commit `d15edbf`. Un essai distinct à exécuter couvre le commit incertain du transfert supervisé : fermeture avant envoi du commit ou interception de sa réponse, lecture indépendante des identités persistées, répétition identique et refus d'une autre tentative. Deux superviseurs enregistrent le même handle avant la fin du processus synthétique ; le harnais affirme toujours l'association de propriété. L'essai ne couvre ni broker ni autorité cible.
+Les deux issues de cette concurrence ont été rapportées réussies sur Nyx au commit `d15edbf`. Un essai distinct couvre le commit incertain du transfert supervisé : fermeture avant envoi du commit ou interception de sa réponse, lecture indépendante des identités persistées, répétition identique et refus d'une autre tentative. Deux superviseurs enregistrent le même handle avant la fin du processus synthétique ; le harnais affirme toujours l'association de propriété. L'essai ne couvre ni broker ni autorité cible.
 
 ```bash
 dotnet run --project tests/dotnet/integration/WorkerHandoffCommitLossProbe/WorkerHandoffCommitLossProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_proxy_control.py
+```
+
+Les deux issues de commit incertain ont été rapportées réussies sur Nyx au commit `a339294`. Un essai intégré à exécuter les relie à RabbitMQ : après fin confirmée du worker initial et relecture du transfert, il vérifie le refus HTTP de l'ancienne tentative et d'une tentative non désignée, puis la prise en charge et l'acquittement de la redélivrance par le worker désigné. Les refus utilisent des requêtes HTTP du harnais, pas deux autres workers. L'association de propriété et le démarrage du worker de reprise restent confiés au harnais ; aucune autorité cible n'est accordée.
+
+```bash
+dotnet run --project tests/dotnet/integration/WorkerHandoffRedeliveryCommitLossProbe/WorkerHandoffRedeliveryCommitLossProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_dotnet_worker.py scripts/experimental/spike02_proxy_control.py
 ```
 
 Le secret reste partagé et l'identifiant est fourni par le client : il n'authentifie pas le processus. Aucun mécanisme anti-usurpation ou fencing cible n'est implémenté par cette route ; l'essai n'accorde pas d'autorité d'écriture. La v1 et la méthode interne historique restent expérimentales et ne constituent pas une frontière de sécurité. Le modèle de transfert expérimental ne couvre pas encore une chaîne complète de tentatives ou la détection distribuée de fin. Une migration serait nécessaire pour toute base persistante existante.
