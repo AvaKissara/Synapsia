@@ -136,6 +136,18 @@ Un essai séparé à exécuter coupe le canal interne avant commit ou intercepte
 dotnet run --project tests/dotnet/integration/WorkerRecoveryCommitLossProbe/WorkerRecoveryCommitLossProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_proxy_control.py
 ```
 
+Les deux frontières de commit de cet essai ont été rapportées réussies sur Nyx au commit `a27d242`.
+
+`ExperimentalSupervisedRecovery` explore une observation locale de fin : un superviseur de confiance enregistre en mémoire un handle de processus vivant et l'associe à un événement, une exécution et une génération. La reprise est refusée tant que le processus est vivant ou si le ticket et les identités ne correspondent pas ; après observation de sa fin, le superviseur appelle la transition expérimentale. Un superviseur recréé sans registre refuse le ticket.
+
+Cette association est **affirmée par le superviseur**, pas prouvée par la base : `WorkerClaim` ne stocke pas l'identité du propriétaire et aucun contrôle de sécurité n'empêche un appelant de confiance d'enregistrer un processus sans rapport. Le handle et le ticket ne survivent pas au redémarrage, aucun service n'est démarré par l'API et aucune autorité cible n'est accordée. Le test démarre un processus synthétique ; il ne démontre ni l'identité d'un véritable worker ayant pris en charge le travail, ni une solution de supervision distribuée ou une récupération produit. Ne pas utiliser avec des données réelles.
+
+L'essai suivant reste à exécuter sur Nyx :
+
+```bash
+dotnet run --project tests/dotnet/integration/WorkerSupervisedRecoveryProbe/WorkerSupervisedRecoveryProbe.csproj -- .local/contract-python/bin/python
+```
+
 ## Relais hébergé expérimental
 
 Un `BackgroundService` expérimental est désormais préparé, désactivé par défaut. Il crée des scopes distincts pour la lecture, la réservation et la confirmation ; il utilise un canal RabbitMQ dédié avec confirmations et publication `mandatory`. Il sélectionne seulement les événements `admission.accepted` et publie vers une file configurée sur l'exchange par défaut. Toute publication échouée ou incertaine laisse la réservation `in_flight` ; aucune suspicion ou durée ne déclenche de transfert automatique. Les exceptions sont journalisées par type seulement. Il n'est pas destiné à des données réelles : reprise, topologie, sécurité, migration et arrêt pendant publication restent à qualifier.
