@@ -34,7 +34,11 @@ def main():
         endpoint = os.environ.get("SYNAPSIA_PROBE_CLAIM_URL")
         if endpoint:
             secret = os.environ["SYNAPSIA_PROBE_WORKER_SECRET"]
-            request = urllib.request.Request(endpoint, data=json.dumps(payload).encode("utf-8"), method="POST",
+            claim_payload = dict(payload)
+            attempt_id = os.environ.get("SYNAPSIA_PROBE_ATTEMPT_ID")
+            if attempt_id:
+                claim_payload["attemptId"] = attempt_id
+            request = urllib.request.Request(endpoint, data=json.dumps(claim_payload).encode("utf-8"), method="POST",
                                              headers={"Authorization": "Bearer " + secret, "Content-Type": "application/json"})
             with urllib.request.urlopen(request, timeout=10) as response:
                 result = json.load(response)

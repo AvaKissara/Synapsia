@@ -12,7 +12,13 @@ public static class ExperimentalWorkerEndpoint
     public static void Map(WebApplication app, string secret)
     {
         var expectedHash = SHA256.HashData(Encoding.UTF8.GetBytes(secret));
-        app.MapPost("/internal/experimental/v1/claims", async (HttpContext http, AdmissionContext db) =>
+        MapVersion(app, expectedHash, false);
+        MapVersion(app, expectedHash, true);
+    }
+
+    private static void MapVersion(WebApplication app, byte[] expectedHash, bool requireAttempt)
+    {
+        app.MapPost(requireAttempt ? "/internal/experimental/v2/claims" : "/internal/experimental/v1/claims", async (HttpContext http, AdmissionContext db) =>
         {
             if (http.Connection.RemoteIpAddress is not IPAddress address || !IPAddress.IsLoopback(address))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -37,16 +43,20 @@ public static class ExperimentalWorkerEndpoint
                 using var document = JsonDocument.Parse(buffer.AsMemory(0, length));
                 if (document.RootElement.ValueKind != JsonValueKind.Object) return Results.BadRequest();
                 var seen = new HashSet<string>(StringComparer.Ordinal);
-                Guid eventId = Guid.Empty, executionId = Guid.Empty;
+                Guid eventId = Guid.Empty, executionId = Guid.Empty, attemptId = Guid.Empty;
                 foreach (var property in document.RootElement.EnumerateObject())
                 {
                     if (!seen.Add(property.Name) || property.Value.ValueKind != JsonValueKind.String) return Results.BadRequest();
                     if (property.Name == "eventId" && property.Value.TryGetGuid(out var e)) eventId = e;
                     else if (property.Name == "executionId" && property.Value.TryGetGuid(out var x)) executionId = x;
+                    else if (requireAttempt && property.Name == "attemptId" && property.Value.TryGetGuid(out var a)) attemptId = a;
                     else return Results.BadRequest();
                 }
-                if (seen.Count != 2 || eventId == Guid.Empty || executionId == Guid.Empty) return Results.BadRequest();
-                var result = await new WorkerClaimService(db).ClaimAsync(eventId, executionId, http.RequestAborted);
+                if (seen.Count != (requireAttempt ? 3 : 2) || eventId == Guid.Empty || executionId == Guid.Empty || (requireAttempt && attemptId == Guid.Empty)) return Results.BadRequest();
+                var service = new WorkerClaimService(db);
+                var result = requireAttempt
+                    ? await service.ClaimForAttemptAsync(eventId, executionId, attemptId, http.RequestAborted)
+                    : await service.ClaimAsync(eventId, executionId, http.RequestAborted);
                 return result switch
                 {
                     WorkerClaimResult.Created => Results.Ok(new { status = "created" }),

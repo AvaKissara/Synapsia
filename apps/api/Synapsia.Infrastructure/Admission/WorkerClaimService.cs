@@ -25,7 +25,7 @@ public sealed class WorkerClaimService(AdmissionContext db)
         var existing = await db.WorkerInbox.AsNoTracking().SingleOrDefaultAsync(x => x.EventId == eventId, token);
         if (existing is not null)
             return existing.ExecutionId == executionId && await db.WorkerClaims.AsNoTracking()
-                .AnyAsync(x => x.EventId == eventId && x.ExecutionId == executionId && (!requireAttempt || x.OwnerAttemptId == attemptId), token)
+                .AnyAsync(x => x.EventId == eventId && x.ExecutionId == executionId && (requireAttempt ? x.OwnerAttemptId == attemptId : x.OwnerAttemptId == null), token)
                 ? WorkerClaimResult.Existing : WorkerClaimResult.Rejected;
         var execution = await db.Executions.AsNoTracking().AnyAsync(x => x.Id == executionId, token);
         var slot = await db.Slots.AsNoTracking().AnyAsync(x => x.Id == 1 && x.ExecutionId == executionId, token);

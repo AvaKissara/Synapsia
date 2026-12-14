@@ -146,13 +146,21 @@ Les deux frontières de commit de cet essai ont été rapportées réussies sur 
 
 Le test de supervision locale a été rapporté réussi sur Nyx au commit `f6e13e0`. Une extension à exécuter ajoute un identifiant de tentative optionnel à `WorkerClaim`, une méthode expérimentale de prise en charge liée à cet identifiant et une condition de reprise qui compare l'identifiant persistant. Le superviseur associe en mémoire un handle à l'événement, l'exécution, la génération et la tentative. L'essai crée une admission et une prise en charge par les services expérimentaux, puis vérifie notamment que la fin d'une autre tentative ne déclenche pas la reprise.
 
-La correspondance entre identifiant et processus est **affirmée par le superviseur** : elle n'est pas authentifiée et un appelant de confiance peut enregistrer un processus sans rapport avec la tentative. Le chemin HTTP existant ne renseigne pas ce nouvel identifiant ; l'ancienne méthode de reprise sans contrôle de tentative reste disponible pour les essais précédents. Ces chemins ne constituent donc pas une frontière de sécurité. Le handle et le ticket ne survivent pas au redémarrage, aucun service n'est démarré par l'API et aucune autorité cible n'est accordée. L'essai utilise une base temporaire neuve avec `EnsureCreated` ; une base persistante nécessite une migration. Aucun véritable worker authentifié, supervision distribuée ou mécanisme de récupération produit n'est démontré. Ne pas utiliser avec des données réelles.
+La correspondance entre identifiant et processus est **affirmée par le superviseur** : elle n'est pas authentifiée et un appelant de confiance peut enregistrer un processus sans rapport avec la tentative. L'ancienne méthode de reprise sans contrôle de tentative reste disponible pour les essais précédents. Ces chemins ne constituent donc pas une frontière de sécurité. Le handle et le ticket ne survivent pas au redémarrage, aucun service n'est démarré par l'API et aucune autorité cible n'est accordée. L'essai utilise une base temporaire neuve avec `EnsureCreated` ; une base persistante nécessite une migration. Aucun véritable worker authentifié, supervision distribuée ou mécanisme de récupération produit n'est démontré. Ne pas utiliser avec des données réelles.
 
 L'essai suivant reste à exécuter sur Nyx :
 
 ```bash
 dotnet run --project tests/dotnet/integration/WorkerSupervisedRecoveryProbe/WorkerSupervisedRecoveryProbe.csproj -- .local/contract-python/bin/python
 ```
+
+L'association persistée et le refus de la fin d'une autre tentative ont été rapportés réussis sur Nyx au commit `57cde7b`. Une extension à exécuter ajoute la route expérimentale locale `POST /internal/experimental/v2/claims` avec `eventId`, `executionId` et `attemptId` obligatoires. La route v1 conserve son contrat mais refuse de reconnaître une prise en charge liée à une tentative. L'essai démarre un worker Python avec une tentative, répète la commande et tente une autre identité, puis interrompt le worker avant acquittement. Un second worker reçoit la redélivrance avec une autre tentative : son refus laisse le message redélivrable. Le harnais acquitte finalement le message pour nettoyer la file.
+
+```bash
+dotnet run --project tests/dotnet/integration/WorkerAttemptHttpProbe/WorkerAttemptHttpProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_dotnet_worker.py
+```
+
+Le secret reste partagé et l'identifiant est fourni par le client : il n'authentifie pas le processus. Aucun transfert de travail, mécanisme anti-usurpation ou fencing cible n'est implémenté par cette route ; l'essai n'accorde pas d'autorité d'écriture. La v1 et la méthode interne historique restent expérimentales et ne constituent pas une frontière de sécurité. Une migration serait nécessaire pour toute base persistante existante.
 
 ## Relais hébergé expérimental
 
