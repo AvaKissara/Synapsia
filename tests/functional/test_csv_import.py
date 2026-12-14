@@ -19,6 +19,17 @@ API = ROOT / "apps" / "api" / "Synapsia.Api" / "Synapsia.Api.csproj"
 
 
 class CsvInspectionTests(unittest.TestCase):
+    def test_profile_counts_all_records_and_preserves_whitespace(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "source.csv"
+            path.write_bytes(b'a,b\n' + b'1, \n' * 20 + b',value\n')
+            result = subprocess.run([sys.executable, str(INSPECTOR), str(path), ","], capture_output=True, check=True)
+            actual = json.loads(result.stdout)
+            self.assertEqual(actual["profile"], [{"emptyCount": 1, "filledCount": 20}, {"emptyCount": 0, "filledCount": 21}])
+            path.write_bytes(b'a,b\n')
+            result = subprocess.run([sys.executable, str(INSPECTOR), str(path), ","], capture_output=True, check=True)
+            self.assertEqual(json.loads(result.stdout)["profile"], [{"emptyCount": 0, "filledCount": 0}] * 2)
+
     def test_existing_reference_fixtures(self):
         spec = importlib.util.spec_from_file_location("spike03_fixtures", FIXTURES)
         module = importlib.util.module_from_spec(spec)
@@ -129,6 +140,7 @@ class LocalImportTests(unittest.TestCase):
         self.assertEqual(info["sizeBytes"], len(source))
         self.assertEqual(info["inspection"]["headers"], ["id", "note"])
         self.assertEqual(info["inspection"]["recordCount"], 2)
+        self.assertEqual(info["inspection"]["profile"], [{"emptyCount": 0, "filledCount": 2}] * 2)
         self.assertEqual(info["inspection"]["preview"][0], {"logicalNumber": 1, "values": ["1", "hello\r\nworld"]})
         status, body = self.request("GET", "/api/local/sources/" + info["id"])
         self.assertEqual(status, 200, body)

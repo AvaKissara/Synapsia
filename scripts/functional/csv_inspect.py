@@ -32,18 +32,23 @@ def inspect(path, delimiter):
                     raise FileRejected("invalid_header")
                 preview = []
                 count = 0
+                empty_counts = [0] * len(headers)
                 for values in reader:
                     if not values:
                         raise FileRejected("empty_physical_line")
                     if len(values) != len(headers):
                         raise FileRejected("invalid_width")
                     check_values(values)
+                    for index, value in enumerate(values):
+                        if value == "":
+                            empty_counts[index] += 1
                     count += 1
                     if count > MAX_RECORDS:
                         raise FileRejected("too_many_records")
                     if count <= 20:
                         preview.append({"logicalNumber": count, "values": values})
-                return {"headers": headers, "recordCount": count, "preview": preview}
+                profile = [{"emptyCount": empty, "filledCount": count - empty} for empty in empty_counts]
+                return {"headers": headers, "recordCount": count, "preview": preview, "profile": profile}
         except UnicodeDecodeError as error:
             raise FileRejected("invalid_utf8") from error
         except csv.Error as error:
