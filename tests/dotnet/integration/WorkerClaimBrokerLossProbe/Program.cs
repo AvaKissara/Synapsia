@@ -35,7 +35,7 @@ static async Task<bool> WriteWithSessionAuthorization(NpgsqlConnection current, 
     await insert.ExecuteNonQueryAsync(token);
     return true;
 }
-static async Task ResolutionCommitResponseLoss(string python, string proxyScript, string directConnection, Guid effectId, Guid executionId, string disposition, bool checkpoint, CancellationToken token)
+static async Task ResolutionCommitDisconnect(string python, string proxyScript, string directConnection, Guid effectId, Guid executionId, string disposition, bool checkpoint, bool responseLost, CancellationToken token)
 {
     var direct = new NpgsqlConnectionStringBuilder(directConnection);
     using var proxy = new Process { StartInfo = new ProcessStartInfo(python)
@@ -77,13 +77,15 @@ static async Task ResolutionCommitResponseLoss(string python, string proxyScript
             pending.Parameters.AddWithValue("effect", effectId);
             Check((long)(await pending.ExecuteScalarAsync(token))! == 1, "La disposition non validée reste invisible indépendamment");
         }
-        Check(await Command("ARM") == "ARMED", "Le proxy de résolution attend la réponse COMMIT");
+        Check(await Command(responseLost ? "ARM" : "CLOSE") == (responseLost ? "ARMED" : "CLOSED"),
+            responseLost ? "Le proxy de résolution attend la réponse COMMIT" : "Le canal interne du résolveur est fermé avant envoi du commit");
         var failed = false;
         try { await tx.CommitAsync(token); }
         catch (NpgsqlException) { failed = true; }
         catch (InvalidOperationException) { failed = true; }
         Check(failed, "Le résolveur ne reçoit aucune confirmation du commit");
-        Check(await Command("WAIT") == "COMMIT_RESPONSE_INTERCEPTED", "La réponse COMMIT du résolveur est interceptée");
+        if (responseLost)
+            Check(await Command("WAIT") == "COMMIT_RESPONSE_INTERCEPTED", "La réponse COMMIT du résolveur est interceptée");
     }
     finally
     {
@@ -749,13 +751,13 @@ try
                     }
                     baseGeneration += responseLost ? 2 : 1;
                 }
-                foreach (var (targetCase, resolutionMode) in new[] { ("absent", "before"), ("absent", "after"), ("absent", "lost"), ("present", "before"), ("present", "after"), ("present", "lost"), ("divergent", "before"), ("divergent", "after"), ("divergent", "lost") })
+                foreach (var (targetCase, resolutionMode) in new[] { ("absent", "before"), ("absent", "after"), ("absent", "lost"), ("absent", "disconnect"), ("present", "before"), ("present", "after"), ("present", "lost"), ("present", "disconnect"), ("divergent", "before"), ("divergent", "after"), ("divergent", "lost"), ("divergent", "disconnect") })
                 {
-                    var resolutionCommitted = resolutionMode != "before";
+                    var resolutionCommitted = resolutionMode is "after" or "lost";
                     var targetResponseLost = targetCase == "present";
                     var divergent = targetCase == "divergent";
                     Console.WriteLine(divergent ? "CAS — Ligne divergente après coupure avant commit cible" : targetResponseLost ? "CAS — Réponse du commit cible perdue après transfert" : "CAS — Coupure avant commit cible après transfert");
-                    Console.WriteLine(resolutionMode == "lost" ? "RÉSOLUTION — Réponse COMMIT perdue" : resolutionCommitted ? "RÉSOLUTION — Fermeture après commit" : "RÉSOLUTION — Fermeture avant commit");
+                    Console.WriteLine(resolutionMode == "lost" ? "RÉSOLUTION — Réponse COMMIT perdue" : resolutionMode == "disconnect" ? "RÉSOLUTION — Coupure avant envoi du commit" : resolutionCommitted ? "RÉSOLUTION — Fermeture après commit" : "RÉSOLUTION — Fermeture avant commit");
                     var targetEffectId = Guid.NewGuid();
                     var divergentExecution = Guid.NewGuid();
                     await using (var intentDb = Db())
@@ -840,8 +842,8 @@ try
                                 Check(disposition == (divergent ? "TARGET_CONFLICT" : targetResponseLost ? "present_conforme_origine_incertaine" : "absent"),
                                     divergent ? "La résolution classe la ligne divergente en conflit" : targetResponseLost ? "La résolution observe une ligne cible conforme" : "La résolution constate l'absence de la ligne cible");
                             }
-                            if (resolutionMode == "lost")
-                                await ResolutionCommitResponseLoss(args[0], args[2], direct.ConnectionString, targetEffectId, entry.ExecutionId, disposition, targetResponseLost, timeout.Token);
+                            if (resolutionMode is "lost" or "disconnect")
+                                await ResolutionCommitDisconnect(args[0], args[2], direct.ConnectionString, targetEffectId, entry.ExecutionId, disposition, targetResponseLost, resolutionMode == "lost", timeout.Token);
                             else
                             await using (var resolutionDb = Db())
                             {
@@ -861,7 +863,7 @@ try
                             }
                             // Closing the target session simulates resolver termination, not a process crash.
                         }
-                        Check(true, resolutionMode == "lost" ? "Sessions du résolveur fermées après perte de confirmation" : resolutionCommitted ? "Sessions du résolveur fermées après commit" : "Sessions du résolveur fermées avant commit ; transaction annulée");
+                        Check(true, resolutionMode == "lost" ? "Sessions du résolveur fermées après perte de confirmation" : resolutionMode == "disconnect" ? "Sessions du résolveur fermées après coupure avant commit" : resolutionCommitted ? "Sessions du résolveur fermées après commit" : "Sessions du résolveur fermées avant commit ; transaction annulée");
                         await using (var retryResolver = new NpgsqlConnection(targetConnection.ConnectionString))
                         {
                             await retryResolver.OpenAsync(timeout.Token);
