@@ -336,7 +336,11 @@ try
             await using (var observer = Db())
                 Check(await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1, timeout.Token) == 1,
                     "Le travail pris en charge reste durable après la fin du worker");
-            await using (var first = Db())
+            var recoveryPrepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var recoveryRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var firstRecoveryOptions = new DbContextOptionsBuilder<AdmissionContext>().UseNpgsql(direct.ConnectionString)
+                .AddInterceptors(new RecoveryCommitBarrier(recoveryPrepared, recoveryRelease, rollbackRecovery)).Options;
+            await using (var first = new AdmissionContext(firstRecoveryOptions))
             await using (var second = Db())
             await using (var control = new NpgsqlConnection(direct.ConnectionString))
             {
@@ -345,12 +349,18 @@ try
                 await control.OpenAsync(timeout.Token);
                 var firstPid = ((NpgsqlConnection)first.Database.GetDbConnection()).ProcessID;
                 var secondPid = ((NpgsqlConnection)second.Database.GetDbConnection()).ProcessID;
-                await using var transaction = await first.Database.BeginTransactionAsync(timeout.Token);
-                var recovered = await first.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1)
-                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.State, "recovering").SetProperty(x => x.Generation, 2), timeout.Token);
-                Check(recovered == 1, "La première reprise prépare la nouvelle génération sans commit");
-                var concurrent = second.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1)
-                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.State, "recovering").SetProperty(x => x.Generation, 2), timeout.Token);
+                var firstService = new ExperimentalWorkerRecovery(first);
+                var secondService = new ExperimentalWorkerRecovery(second);
+                Check(await secondService.RecoverAfterConfirmedExitAsync(entry.Id, entry.ExecutionId, 1, false, timeout.Token) == WorkerRecoveryResult.Rejected,
+                    "La reprise est refusée sans fin confirmée par l'appelant");
+                Check(await secondService.RecoverAfterConfirmedExitAsync(entry.Id, Guid.NewGuid(), 1, true, timeout.Token) == WorkerRecoveryResult.Rejected,
+                    "Une identité d'exécution incompatible est refusée");
+                Check(await secondService.RecoverAfterConfirmedExitAsync(entry.Id, entry.ExecutionId, 2, true, timeout.Token) == WorkerRecoveryResult.Rejected,
+                    "Une génération inattendue est refusée");
+                var firstAttempt = firstService.RecoverAfterConfirmedExitAsync(entry.Id, entry.ExecutionId, 1, true, timeout.Token);
+                await recoveryPrepared.Task.WaitAsync(timeout.Token);
+                Check(true, "Le composant prépare la première reprise sans commit");
+                var concurrent = secondService.RecoverAfterConfirmedExitAsync(entry.Id, entry.ExecutionId, 1, true, timeout.Token);
                 while (true)
                 {
                     timeout.Token.ThrowIfCancellationRequested();
@@ -365,19 +375,22 @@ try
                 await using (var observer = Db())
                     Check(await observer.WorkerClaims.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1, timeout.Token) == 1,
                         "La reprise non validée reste invisible sur une connexion indépendante");
+                recoveryRelease.TrySetResult();
                 if (rollbackRecovery)
                 {
-                    await transaction.RollbackAsync(timeout.Token);
-                    Check(await concurrent.WaitAsync(timeout.Token) == 1, "Après rollback de la première reprise, la seconde reprend le travail");
+                    var aborted = false;
+                    try { await firstAttempt.WaitAsync(timeout.Token); }
+                    catch (SyntheticRecoveryAbortException) { aborted = true; }
+                    Check(aborted, "La première reprise est annulée avant commit");
+                    Check(await concurrent.WaitAsync(timeout.Token) == WorkerRecoveryResult.Recovered, "Après rollback de la première reprise, la seconde reprend le travail");
                 }
                 else
                 {
-                    await transaction.CommitAsync(timeout.Token);
-                    Check(await concurrent.WaitAsync(timeout.Token) == 0, "La seconde reprise ne transfère pas à nouveau le travail");
+                    Check(await firstAttempt.WaitAsync(timeout.Token) == WorkerRecoveryResult.Recovered, "La première reprise est validée par le composant");
+                    Check(await concurrent.WaitAsync(timeout.Token) == WorkerRecoveryResult.AlreadyRecovering, "La seconde reprise constate le travail déjà en reprise");
                 }
-                var repeated = await second.WorkerClaims.Where(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId && x.State == "claimed" && x.Generation == 1)
-                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.State, "recovering").SetProperty(x => x.Generation, 2), timeout.Token);
-                Check(repeated == 0, "Une répétition ne reprend pas une seconde fois le travail");
+                Check(await secondService.RecoverAfterConfirmedExitAsync(entry.Id, entry.ExecutionId, 1, true, timeout.Token) == WorkerRecoveryResult.AlreadyRecovering,
+                    "Une répétition constate la reprise sans nouvelle génération");
             }
             await using (var observer = Db())
                 Check(await observer.WorkerInbox.CountAsync(x => x.EventId == entry.Id && x.ExecutionId == entry.ExecutionId, timeout.Token) == 1
@@ -934,6 +947,20 @@ sealed class ClaimCommitBarrier(TaskCompletionSource reached, TaskCompletionSour
     {
         reached.TrySetResult();
         await release.Task.WaitAsync(cancellationToken);
+        return result;
+    }
+}
+
+sealed class SyntheticRecoveryAbortException : Exception;
+
+sealed class RecoveryCommitBarrier(TaskCompletionSource reached, TaskCompletionSource release, bool abort) : DbTransactionInterceptor
+{
+    public override async ValueTask<InterceptionResult> TransactionCommittingAsync(
+        DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+    {
+        reached.TrySetResult();
+        await release.Task.WaitAsync(cancellationToken);
+        if (abort) throw new SyntheticRecoveryAbortException();
         return result;
     }
 }
