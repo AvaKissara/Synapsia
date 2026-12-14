@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Synapsia — Importer un fichier</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; color: #17273a; background: #f3f6f7; }
+    * { box-sizing: border-box; } body { margin: 0; } header { background: #163a40; color: white; padding: 22px max(24px, calc((100% - 1120px)/2)); }
+    .brand { font-weight: 750; letter-spacing: .03em; font-size: 21px; } .brand small { display: block; font-size: 12px; font-weight: 400; color: #c4d9d7; margin-top: 3px; }
+    main { max-width: 1120px; margin: auto; padding: 36px 24px 70px; } .eyebrow { color: #267c71; font-size: 12px; font-weight: 750; text-transform: uppercase; letter-spacing: .11em; }
+    h1 { font-size: clamp(28px, 4vw, 40px); margin: 8px 0; letter-spacing: -.035em; } h2 { font-size: 20px; margin: 0 0 9px; } p { line-height: 1.55; color: #526371; }
+    .lead { max-width: 720px; margin: 0 0 26px; } .layout { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: 20px; align-items: start; }
+    .card { background: white; border: 1px solid #dfe8e7; border-radius: 14px; padding: 24px; box-shadow: 0 5px 25px #163a400b; } label { display: block; font-size: 14px; font-weight: 650; margin: 22px 0 8px; }
+    input, select, button { font: inherit; } input[type=file], select { width: 100%; padding: 11px; border: 1px solid #c5d5d3; border-radius: 8px; background: #fff; } input[type=file] { font-size: 13px; }
+    button { margin-top: 24px; padding: 12px 18px; border: 0; border-radius: 8px; background: #176d61; color: white; font-weight: 700; cursor: pointer; } button:hover { background: #11584e; } button:disabled { opacity: .6; cursor: wait; }
+    .hint { font-size: 13px; margin: 9px 0 0; } .status { min-height: 24px; font-size: 14px; margin: 16px 0 0; color: #23594f; } .status.error { color: #a22d36; }
+    .empty { min-height: 220px; display: grid; place-content: center; text-align: center; } .empty p { margin: 0; } .badge { display: inline-block; background: #e3f3ec; color: #176d61; font-weight: 700; font-size: 12px; padding: 6px 9px; border-radius: 20px; }
+    .facts { display: flex; flex-wrap: wrap; gap: 22px; margin: 20px 0; } .fact strong, .fact span { display: block; } .fact strong { font-size: 20px; } .fact span { color: #667780; font-size: 12px; margin-top: 2px; }
+    .meta { font-size: 12px; color: #60737a; overflow-wrap: anywhere; } .table-wrap { overflow: auto; border: 1px solid #e1e9e7; border-radius: 8px; } table { width: 100%; border-collapse: collapse; font-size: 13px; } th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #edf1f0; max-width: 260px; overflow-wrap: anywhere; white-space: pre-wrap; vertical-align: top; } th { background: #f6f9f8; color: #3c5754; } tr:last-child td { border-bottom: 0; }
+    .footnote { font-size: 13px; color: #647779; margin-top: 22px; } [hidden] { display: none !important; } @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } main { padding-top: 26px; } }
+  </style>
+</head>
+<body>
+  <header><div class="brand">SYNAPSIA<small>Intégration de données · espace local</small></div></header>
+  <main>
+    <div class="eyebrow">Préparation · 01</div>
+    <h1>Importer un fichier CSV</h1>
+    <p class="lead">Ajoutez un fichier synthétique pour vérifier sa structure et découvrir ses premières lignes. Chaque import crée une version distincte.</p>
+    <div class="layout">
+      <section class="card" aria-labelledby="import-title">
+        <h2 id="import-title">Fichier source</h2>
+        <p class="hint">Choisissez le séparateur utilisé dans votre fichier.</p>
+        <form id="import-form">
+          <label for="file">Fichier CSV</label>
+          <input id="file" name="file" type="file" accept=".csv,text/csv" required>
+          <p class="hint">UTF-8 · 50 Mio maximum · en-tête obligatoire</p>
+          <label for="delimiter">Séparateur</label>
+          <select id="delimiter" name="delimiter"><option value=",">Virgule (,)</option><option value=";">Point-virgule (;)</option></select>
+          <button id="submit" type="submit">Importer et vérifier</button>
+          <p id="status" class="status" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+      <section class="card" aria-labelledby="result-title">
+        <div id="empty" class="empty"><h2 id="result-title">Votre aperçu apparaîtra ici</h2><p>Les colonnes et les premières lignes seront affichées après vérification.</p></div>
+        <div id="result" hidden>
+          <span class="badge">Structure vérifiée</span><h2 style="margin-top:14px">Version importée</h2>
+          <div class="facts"><div class="fact"><strong id="records"></strong><span>enregistrements</span></div><div class="fact"><strong id="columns"></strong><span>colonnes</span></div><div class="fact"><strong id="separator"></strong><span>séparateur</span></div></div>
+          <p class="meta">Référence : <span id="source-id"></span><br>SHA-256 : <span id="hash"></span></p>
+          <h2>Aperçu</h2><p class="hint" id="preview-description"></p><div class="table-wrap"><table id="preview"></table></div>
+        </div>
+      </section>
+    </div>
+    <p class="footnote">Première étape locale sur données synthétiques. La simulation et la migration ne sont pas encore disponibles.</p>
+  </main>
+  <script>
+    const form = document.getElementById('import-form'), status = document.getElementById('status'), submit = document.getElementById('submit');
+    const errors = { missing_header: 'Le fichier est vide ou ne contient pas d’en-tête.', invalid_header: 'Les noms de colonnes doivent être présents et uniques (50 colonnes maximum).', invalid_utf8: 'Le fichier doit être encodé en UTF-8.', invalid_width: 'Une ligne ne comporte pas le même nombre de champs que l’en-tête.', empty_physical_line: 'Une ligne vide a été détectée.', invalid_csv: 'La structure CSV est incorrecte.', invalid_line_ending: 'Une fin de ligne n’est pas prise en charge.', input_value_too_large: 'Un champ ou un nom de colonne dépasse 16 Kio.', too_many_records: 'Le fichier dépasse 100 000 enregistrements.', file_too_large: 'Le fichier dépasse 50 Mio.', source_integrity_failed: 'Le fichier enregistré a été modifié. Importez une nouvelle version.' };
+    function show(info) {
+      document.getElementById('empty').hidden = true; document.getElementById('result').hidden = false;
+      document.getElementById('records').textContent = info.inspection.recordCount.toLocaleString('fr-FR');
+      document.getElementById('columns').textContent = info.inspection.headers.length; document.getElementById('separator').textContent = info.delimiter === ';' ? 'Point-virgule' : 'Virgule';
+      document.getElementById('source-id').textContent = info.id; document.getElementById('hash').textContent = info.sha256;
+      document.getElementById('preview-description').textContent = info.inspection.recordCount ? `Premières lignes : ${info.inspection.preview.length} sur ${info.inspection.recordCount}.` : 'Ce fichier contient un en-tête et aucune ligne de données.';
+      const table = document.getElementById('preview'); table.replaceChildren(); const head = document.createElement('thead'), tr = document.createElement('tr');
+      for (const value of ['N°', ...info.inspection.headers]) { const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = value; tr.append(cell); } head.append(tr); table.append(head);
+      const body = document.createElement('tbody'); for (const row of info.inspection.preview) { const line = document.createElement('tr'); for (const value of [row.logicalNumber, ...row.values]) { const cell = document.createElement('td'); cell.textContent = value; line.append(cell); } body.append(line); } table.append(body);
+    }
+    async function readResponse(response) { const value = await response.json().catch(() => ({})); if (!response.ok) throw new Error(errors[value.error] || (response.status === 413 ? 'Le fichier dépasse 50 Mio.' : 'Une erreur empêche le traitement du fichier.')); return value; }
+    form.addEventListener('submit', async event => { event.preventDefault(); submit.disabled = true; status.className = 'status'; status.textContent = 'Vérification du fichier…';
+      try { const info = await readResponse(await fetch('/api/local/sources', { method: 'POST', body: new FormData(form) })); show(info); location.hash = info.id; status.textContent = 'Fichier importé.'; }
+      catch (error) { status.className = 'status error'; status.textContent = error.message; } finally { submit.disabled = false; }
+    });
+    if (/^#[0-9a-f-]{36}$/i.test(location.hash)) { status.textContent = 'Vérification de la version enregistrée…'; fetch('/api/local/sources/' + location.hash.slice(1)).then(readResponse).then(info => { show(info); status.textContent = 'Version retrouvée.'; }).catch(error => { status.className = 'status error'; status.textContent = error.message; }); }
+  </script>
+</body>
+</html>

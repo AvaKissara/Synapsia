@@ -1,6 +1,9 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Http.Features;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 53_477_376);
+builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = 53_477_376);
 var workerEnabled = builder.Configuration.GetValue<bool>("ExperimentalWorker:Enabled");
 var workerSecret = builder.Configuration["ExperimentalWorker:Secret"];
 
@@ -34,6 +37,7 @@ if (workerEnabled)
 var app = builder.Build();
 
 app.MapGet("/health/live", () => Results.Ok(new { status = "alive" }));
+Synapsia.Api.LocalCsvImport.Map(app);
 if (workerEnabled)
     Synapsia.Api.ExperimentalWorkerEndpoint.Map(app, workerSecret!);
 

@@ -1,5 +1,25 @@
 # Socle initial .NET
 
+## Import local d'un CSV synthétique
+
+Depuis la racine du dépôt, avec .NET 10 et Python 3 disponibles :
+
+```bash
+dotnet run --project apps/api/Synapsia.Api/Synapsia.Api.csproj --urls http://127.0.0.1:5080
+```
+
+Ouvrir `http://127.0.0.1:5080/`, choisir un fichier CSV synthétique et son séparateur, puis sélectionner **Importer et vérifier**. L'interface affiche la référence de version, l'empreinte SHA-256, les colonnes, le nombre d'enregistrements et les 20 premières lignes logiques. La référence dans l'adresse permet de retrouver la version après rechargement. Une vérification d'empreinte et de taille précède chaque consultation ; un fichier modifié est refusé.
+
+Cette première tranche accepte UTF-8 avec BOM facultatif, virgule ou point-virgule et en-tête obligatoire ; elle applique les limites du MVP et vérifie la structure de l'ensemble du fichier. Elle utilise Python et les règles du lecteur expérimental `scripts/experimental/spike03_csv_candidate.py`. Les versions sont créées dans `.local/sources/`, sans point d'API de remplacement ; une nouvelle importation crée une nouvelle référence. Le stockage local et ses métadonnées ne sont pas protégés contre une modification hostile, et la durabilité après panne système n'est pas qualifiée. Cette tranche ne crée pas encore de projet ou de révision et ne réalise ni mapping, ni simulation, ni écriture cible. Utiliser uniquement des données synthétiques en local.
+
+Pour choisir un interpréteur ou un stockage distinct, fournir `CsvImport__Python` et `CsvImport__StoragePath` via l'environnement. `CsvImport__Inspector` permet de définir le chemin absolu du script d'inspection si l'API est lancée depuis un autre répertoire. Les fichiers de la version sont nécessaires pour la retrouver ; ne pas effacer `.local/sources/` si elle doit être conservée.
+
+Vérification locale après compilation :
+
+```bash
+python3 -m unittest discover -s tests/functional -p test_csv_import.py -v
+```
+
 ## Dépendances des essais d'intégration
 
 Les dix projets d'intégration .NET utilisent désormais Testcontainers.PostgreSql et, selon le cas, Testcontainers.RabbitMq `4.17.0`. La restauration locale résout leur dépendance transitive SSH.NET en `2026.0.0` au lieu de `2024.2.0`, concernée par deux alertes élevées antérieures. Les constructeurs reçoivent explicitement les mêmes tags d'image qu'auparavant. Une compilation locale des dix projets et un audit NuGet transitif du projet `WorkerClaimBrokerLossProbe` ont réussi ; les autres projets et environnements n'ont pas fait l'objet d'un audit indépendant complet. Les dépendances transitives et les images ne sont pas verrouillées par digest.

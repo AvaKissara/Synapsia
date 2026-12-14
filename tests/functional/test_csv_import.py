@@ -1,0 +1,154 @@
+import hashlib
+import importlib.util
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+INSPECTOR = ROOT / "scripts" / "functional" / "csv_inspect.py"
+FIXTURES = ROOT / "scripts" / "experimental" / "spike03_fixtures.py"
+API = ROOT / "apps" / "api" / "Synapsia.Api" / "Synapsia.Api.csproj"
+
+
+class CsvInspectionTests(unittest.TestCase):
+    def test_existing_reference_fixtures(self):
+        spec = importlib.util.spec_from_file_location("spike03_fixtures", FIXTURES)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        files = module.fixtures()
+        manifest = json.loads(files["manifest.json"])
+        with tempfile.TemporaryDirectory() as temp:
+            for case in manifest["cases"]:
+                with self.subTest(case=case["id"]):
+                    path = Path(temp) / case["file"]
+                    path.write_bytes(files[case["file"]])
+                    result = subprocess.run([sys.executable, str(INSPECTOR), str(path), case["delimiter"]], capture_output=True, check=True)
+                    actual = json.loads(result.stdout)
+                    expected = case["expected"]
+                    self.assertEqual(actual["ok"], expected["status"] == "accept")
+                    if not actual["ok"]:
+                        self.assertEqual(actual["error"], expected["reason"])
+                        continue
+                    if "headers" in expected:
+                        self.assertEqual(actual["headers"], expected["headers"])
+                    if "records" in expected:
+                        self.assertEqual(actual["preview"], [{"logicalNumber": r["logical_number"], "values": r["values"]} for r in expected["records"][:20]])
+                    if "logical_record_count" in expected:
+                        self.assertEqual(actual["recordCount"], expected["logical_record_count"])
+                    if "logical_value_utf8_bytes" in expected:
+                        value = actual["headers"][0] if expected["location"] == "header" else actual["preview"][0]["values"][0]
+                        self.assertEqual(hashlib.sha256(value.encode("utf-8")).hexdigest(), expected["logical_value_sha256"])
+
+    def test_preview_is_bounded_and_full_file_is_validated(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "source.csv"
+            path.write_bytes(b"id\n" + b"1\n" * 25)
+            result = subprocess.run([sys.executable, str(INSPECTOR), str(path), ","], capture_output=True, check=True)
+            actual = json.loads(result.stdout)
+            self.assertEqual(actual["recordCount"], 25)
+            self.assertEqual(len(actual["preview"]), 20)
+            path.write_bytes(b"id\n" + b"1\n" * 25 + b"bad,width\n")
+            result = subprocess.run([sys.executable, str(INSPECTOR), str(path), ","], capture_output=True, check=True)
+            self.assertEqual(json.loads(result.stdout), {"ok": False, "error": "invalid_width"})
+            path.write_bytes(b"id\n" + b"1\n" * 100_001)
+            result = subprocess.run([sys.executable, str(INSPECTOR), str(path), ","], capture_output=True, check=True)
+            self.assertEqual(json.loads(result.stdout), {"ok": False, "error": "too_many_records"})
+
+
+class LocalImportTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            cls.port = sock.getsockname()[1]
+        cls.base = f"http://127.0.0.1:{cls.port}"
+        environment = os.environ.copy()
+        environment["CsvImport__StoragePath"] = cls.temp.name
+        environment["CsvImport__Python"] = sys.executable
+        environment["CsvImport__Inspector"] = str(INSPECTOR)
+        cls.process = subprocess.Popen(["dotnet", "run", "--no-build", "--project", str(API), "--urls", cls.base], cwd=ROOT, env=environment,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(150):
+            if cls.process.poll() is not None:
+                cls.tearDownClass()
+                raise RuntimeError("API did not start")
+            try:
+                with urllib.request.urlopen(cls.base + "/health/live", timeout=1):
+                    break
+            except (OSError, urllib.error.URLError):
+                time.sleep(0.1)
+        else:
+            cls.tearDownClass()
+            raise RuntimeError("API startup timed out")
+
+    @classmethod
+    def tearDownClass(cls):
+        if hasattr(cls, "process") and cls.process.poll() is None:
+            cls.process.terminate()
+            try:
+                cls.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                cls.process.kill()
+                cls.process.wait()
+        if hasattr(cls, "temp"):
+            cls.temp.cleanup()
+
+    def request(self, method, path, body=None, headers=None):
+        request = urllib.request.Request(self.base + path, data=body, method=method, headers=headers or {})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read()
+
+    def upload(self, content, delimiter=","):
+        boundary = "synapsia-test-boundary"
+        body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"delimiter\"\r\n\r\n{delimiter}\r\n"
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"synthetic.csv\"\r\n"
+                "Content-Type: text/csv\r\n\r\n").encode() + content + f"\r\n--{boundary}--\r\n".encode()
+        return self.request("POST", "/api/local/sources", body, {"Content-Type": "multipart/form-data; boundary=" + boundary})
+
+    def test_import_lookup_integrity_and_rejection(self):
+        status, page = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn("Importer un fichier CSV".encode(), page)
+        source = b'id,note\r\n1,"hello\r\nworld"\r\n2,fin\r\n'
+        status, body = self.upload(source)
+        self.assertEqual(status, 201, body)
+        info = json.loads(body)
+        self.assertEqual(info["sha256"], hashlib.sha256(source).hexdigest())
+        self.assertEqual(info["sizeBytes"], len(source))
+        self.assertEqual(info["inspection"]["headers"], ["id", "note"])
+        self.assertEqual(info["inspection"]["recordCount"], 2)
+        self.assertEqual(info["inspection"]["preview"][0], {"logicalNumber": 1, "values": ["1", "hello\r\nworld"]})
+        status, body = self.request("GET", "/api/local/sources/" + info["id"])
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body), info)
+        status, body = self.upload(source)
+        self.assertEqual(status, 201, body)
+        self.assertNotEqual(json.loads(body)["id"], info["id"])
+        before = set(Path(self.temp.name).iterdir())
+        status, body = self.upload(b"id,id\n1,2\n")
+        self.assertEqual(status, 422, body)
+        self.assertEqual(json.loads(body)["error"], "invalid_header")
+        self.assertEqual(set(Path(self.temp.name).iterdir()), before)
+        stored = Path(self.temp.name) / info["id"].replace("-", "") / "source.csv"
+        stored.write_bytes(source.replace(b"hello", b"HELLO"))
+        status, body = self.request("GET", "/api/local/sources/" + info["id"])
+        self.assertEqual(status, 409, body)
+        self.assertEqual(json.loads(body)["error"], "source_integrity_failed")
+        status, _ = self.request("GET", "/", headers={"Origin": "https://example.com"})
+        self.assertEqual(status, 403)
+
+
+if __name__ == "__main__":
+    unittest.main()
