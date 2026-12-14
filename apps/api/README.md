@@ -162,10 +162,16 @@ dotnet run --project tests/dotnet/integration/WorkerAttemptHttpProbe/WorkerAttem
 
 Le comportement de la route v2 et le refus d'une autre tentative après redélivrance ont été rapportés réussis sur Nyx au commit `cabf3bd`. Le transfert expérimental après fin observée suivi de la redélivrance acquittée par la tentative désignée a été rapporté réussi au commit `54a1cd8`. La tentative de remplacement est attribuée par le harnais ; aucun transfert automatique ni nouvel acquittement ne prouve l'exécution métier.
 
-Un essai séparé à exécuter oppose deux transferts supervisés vers des tentatives différentes. Une barrière suspend le premier avant commit ; PostgreSQL confirme que le second attend. L'essai couvre le commit et le rollback du premier, puis vérifie la répétition du gagnant, le refus de l'autre et l'état durable. Deux superviseurs synthétiques associent au même handle le propriétaire déclaré ; le harnais fournit cette association, sans démontrer l'identité réelle du processus. Cet essai n'utilise ni RabbitMQ ni cible.
+Un essai séparé oppose deux transferts supervisés vers des tentatives différentes. Une barrière suspend le premier avant commit ; PostgreSQL confirme que le second attend. L'essai couvre le commit et le rollback du premier, puis vérifie la répétition du gagnant, le refus de l'autre et l'état durable. Deux superviseurs synthétiques associent au même handle le propriétaire déclaré ; le harnais fournit cette association, sans démontrer l'identité réelle du processus. Cet essai n'utilise ni RabbitMQ ni cible.
 
 ```bash
 dotnet run --project tests/dotnet/integration/WorkerHandoffRaceProbe/WorkerHandoffRaceProbe.csproj -- .local/contract-python/bin/python
+```
+
+Les deux issues de cette concurrence ont été rapportées réussies sur Nyx au commit `d15edbf`. Un essai distinct à exécuter couvre le commit incertain du transfert supervisé : fermeture avant envoi du commit ou interception de sa réponse, lecture indépendante des identités persistées, répétition identique et refus d'une autre tentative. Deux superviseurs enregistrent le même handle avant la fin du processus synthétique ; le harnais affirme toujours l'association de propriété. L'essai ne couvre ni broker ni autorité cible.
+
+```bash
+dotnet run --project tests/dotnet/integration/WorkerHandoffCommitLossProbe/WorkerHandoffCommitLossProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_proxy_control.py
 ```
 
 Le secret reste partagé et l'identifiant est fourni par le client : il n'authentifie pas le processus. Aucun mécanisme anti-usurpation ou fencing cible n'est implémenté par cette route ; l'essai n'accorde pas d'autorité d'écriture. La v1 et la méthode interne historique restent expérimentales et ne constituent pas une frontière de sécurité. Le modèle de transfert expérimental ne couvre pas encore une chaîne complète de tentatives ou la détection distribuée de fin. Une migration serait nécessaire pour toute base persistante existante.
