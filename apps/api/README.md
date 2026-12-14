@@ -128,7 +128,13 @@ La fermeture des sessions du résolveur avant ou après commit confirmé pour le
 
 `ExperimentalWorkerRecovery` encapsule une transition conditionnelle `claimed` vers `recovering`, avec incrément de génération dans une transaction interne courte. Elle refuse les identités invalides et une fin non confirmée par l'appelant. Le résultat `AlreadyRecovering` constate seulement l'état et la génération attendus : il n'identifie pas le propriétaire de la reprise et ne confère aucun droit d'écriture cible. Le booléen fourni par l'appelant n'est pas une preuve de fin ; il n'existe ici ni vérification d'identité du propriétaire ni détection automatique. Le composant n'est pas exposé par une API et ne doit pas être utilisé pour des données réelles.
 
-Le test intégré appelle ce composant après fin confirmée du processus par le harnais. Un intercepteur de test suspend la première transaction avant commit et provoque éventuellement une exception pour le rollback ; une seconde connexion concurrente utilise le même composant. Le test vérifie les refus, l'attente PostgreSQL, le résultat de chaque appel et l'état durable indépendant. Ce changement est compilé mais reste à exécuter sur Nyx. Les écritures cible plus loin dans le programme restent des expériences distinctes orchestrées par le harnais, non une autorisation fournie par le composant.
+Le test intégré appelle ce composant après fin confirmée du processus par le harnais. Un intercepteur de test suspend la première transaction avant commit et provoque éventuellement une exception pour le rollback ; une seconde connexion concurrente utilise le même composant. Les refus et les deux issues de concurrence ont été rapportés réussis sur Nyx au commit `b3a90e8`. Les écritures cible plus loin dans le programme restent des expériences distinctes orchestrées par le harnais, non une autorisation fournie par le composant.
+
+Un essai séparé à exécuter coupe le canal interne avant commit ou intercepte sa réponse pendant l'appel réel au composant. Il relit l'état sur une connexion indépendante, répète l'appel avec la même génération et vérifie une seule reprise persistée. La fin du propriétaire est affirmée par le test : aucun processus worker, broker, autorité cible ou service de récupération produit n'est exercé dans cet essai.
+
+```bash
+dotnet run --project tests/dotnet/integration/WorkerRecoveryCommitLossProbe/WorkerRecoveryCommitLossProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_proxy_control.py
+```
 
 ## Relais hébergé expérimental
 
