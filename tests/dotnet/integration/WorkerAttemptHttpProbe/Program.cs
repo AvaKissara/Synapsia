@@ -70,6 +70,7 @@ try
     }
     var attemptA = Guid.NewGuid();
     var attemptB = Guid.NewGuid();
+    var attemptC = Guid.NewGuid();
     var secret = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
     var builder = WebApplication.CreateSlimBuilder();
     builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -112,6 +113,11 @@ try
             await using (var observer = Db())
                 Check(await observer.WorkerClaims.CountAsync(x => x.EventId == eventId && x.ExecutionId == executionId && x.OwnerAttemptId == attemptA && x.State == "claimed" && x.Generation == 1, timeout.Token) == 1,
                     "L'identité de tentative est persistée indépendamment");
+            await using var supervisionDb = Db();
+            var supervised = new ExperimentalSupervisedRecovery(new ExperimentalWorkerRecovery(supervisionDb));
+            var ticket = supervised.RegisterLiveOwner(eventId, executionId, 1, attemptA, first);
+            Check(await supervised.TransferAfterObservedExitAsync(ticket, eventId, executionId, 1, attemptC, timeout.Token) == WorkerRecoveryResult.Rejected,
+                "Le transfert est refusé tant que le premier worker est vivant");
             var same = await Claim(url, new { eventId, executionId, attemptId = attemptA });
             using (var result = JsonDocument.Parse(same.body))
                 Check(same.status == HttpStatusCode.OK && result.RootElement.GetProperty("status").GetString() == "existing", "La répétition de la même tentative retrouve la prise en charge");
@@ -121,6 +127,18 @@ try
             first.Kill(entireProcessTree: true);
             await first.WaitForExitAsync(timeout.Token);
             Check(first.HasExited, "Fin du premier worker confirmée avant acquittement");
+            Check(await supervised.TransferAfterObservedExitAsync(ticket, eventId, executionId, 1, attemptA, timeout.Token) == WorkerRecoveryResult.Rejected,
+                "Le transfert vers l'ancienne tentative est refusé");
+            Check(await supervised.TransferAfterObservedExitAsync(Guid.NewGuid(), eventId, executionId, 1, attemptC, timeout.Token) == WorkerRecoveryResult.Rejected,
+                "Un ticket inconnu ne permet pas le transfert");
+            Check(await supervised.TransferAfterObservedExitAsync(ticket, eventId, executionId, 1, attemptC, timeout.Token) == WorkerRecoveryResult.Recovered,
+                "Le superviseur transfère le travail à une nouvelle tentative après fin observée");
+            Check(await supervised.TransferAfterObservedExitAsync(ticket, eventId, executionId, 1, attemptC, timeout.Token) == WorkerRecoveryResult.AlreadyRecovering,
+                "La répétition du même transfert ne crée pas de nouvelle génération");
+            Check(await supervised.TransferAfterObservedExitAsync(ticket, eventId, executionId, 1, attemptB, timeout.Token) == WorkerRecoveryResult.Rejected,
+                "Une répétition vers une autre tentative est refusée");
+            Check((await Claim(url, new { eventId, executionId, attemptId = attemptA })).status == HttpStatusCode.Conflict,
+                "L'ancienne tentative ne retrouve plus la prise en charge après transfert");
         }
         finally
         {
@@ -155,23 +173,40 @@ try
             await stderr;
         }
     }
-    BasicGetResult? retryDelivery = null;
-    while (retryDelivery is null)
+    while ((await channel.QueueDeclarePassiveAsync(queue, timeout.Token)).MessageCount == 0)
+        await Task.Delay(50, timeout.Token);
+    using (var third = Worker(args[0], args[1], queue, rabbit.GetConnectionString(), url, secret, attemptC, false))
     {
-        retryDelivery = await channel.BasicGetAsync(queue, autoAck: false, cancellationToken: timeout.Token);
-        if (retryDelivery is null) await Task.Delay(50, timeout.Token);
+        if (!third.Start()) throw new InvalidOperationException("Démarrage du worker de reprise impossible");
+        var stderr = third.StandardError.ReadToEndAsync(timeout.Token);
+        try
+        {
+            var delivered = await third.StandardOutput.ReadLineAsync(timeout.Token);
+            Check(delivered is not null && delivered.StartsWith("DELIVERY ", StringComparison.Ordinal), "Le worker de reprise reçoit la livraison");
+            using (var payload = JsonDocument.Parse(delivered![9..]))
+                Check(payload.RootElement.GetProperty("eventId").GetGuid() == eventId && payload.RootElement.GetProperty("executionId").GetGuid() == executionId,
+                    "Les identités de la livraison de reprise sont inchangées");
+            Check(await third.StandardOutput.ReadLineAsync(timeout.Token) == "REDELIVERED true", "Le message refusé est redélivré au worker de reprise");
+            Check(await third.StandardOutput.ReadLineAsync(timeout.Token) == "CLAIM_ACCEPTED", "La nouvelle tentative reçoit une confirmation de prise en charge");
+            Check(await third.StandardOutput.ReadLineAsync(timeout.Token) == "CLAIM_STATUS existing", "La nouvelle tentative retrouve le travail transféré");
+            Check(await third.StandardOutput.ReadLineAsync(timeout.Token) == "ACK_PROCESSED", "Le worker de reprise acquitte le message");
+        }
+        finally
+        {
+            if (!third.HasExited) { third.Kill(entireProcessTree: true); await third.WaitForExitAsync(); }
+            var error = await stderr;
+            if (!string.IsNullOrWhiteSpace(error)) Console.Error.WriteLine("Worker de reprise : " + error);
+        }
     }
-    Check(retryDelivery.Redelivered && retryDelivery.BasicProperties.MessageId == eventId.ToString(), "Le message refusé reste redélivrable avec le même identifiant");
     await using (var observer = Db())
         Check(await observer.WorkerInbox.CountAsync(x => x.EventId == eventId && x.ExecutionId == executionId, timeout.Token) == 1
-              && await observer.WorkerClaims.CountAsync(x => x.EventId == eventId && x.ExecutionId == executionId && x.OwnerAttemptId == attemptA && x.State == "claimed" && x.Generation == 1, timeout.Token) == 1
+              && await observer.WorkerClaims.CountAsync(x => x.EventId == eventId && x.ExecutionId == executionId && x.OwnerAttemptId == attemptC && x.PriorOwnerAttemptId == attemptA && x.State == "recovering" && x.Generation == 2, timeout.Token) == 1
               && await observer.WorkerClaims.CountAsync(x => x.EventId == eventId, timeout.Token) == 1,
-            "Une seule prise en charge reste liée à la tentative initiale");
-    await channel.BasicAckAsync(retryDelivery.DeliveryTag, multiple: false, cancellationToken: timeout.Token);
+            "Une seule prise en charge transférée à la nouvelle tentative est persistée");
     await channel.QueueDeclarePassiveAsync(queue, timeout.Token);
-    Check(await channel.BasicGetAsync(queue, autoAck: false, cancellationToken: timeout.Token) is null, "Le harnais acquitte la dernière livraison et vérifie la file vide");
+    Check(await channel.BasicGetAsync(queue, autoAck: false, cancellationToken: timeout.Token) is null, "Aucune nouvelle livraison après l'acquittement du worker de reprise");
     await api.StopAsync(timeout.Token);
-    Console.WriteLine("Identité de tentative expérimentale ; identité du processus, transfert de travail et autorité cible non qualifiés.");
+    Console.WriteLine("Transfert supervisé expérimental ; identité du processus, reprise produit et autorité cible non qualifiées.");
     return 0;
 }
 catch (Exception error)

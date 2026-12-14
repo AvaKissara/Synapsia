@@ -160,7 +160,9 @@ L'association persistée et le refus de la fin d'une autre tentative ont été r
 dotnet run --project tests/dotnet/integration/WorkerAttemptHttpProbe/WorkerAttemptHttpProbe.csproj -- .local/contract-python/bin/python scripts/experimental/spike02_dotnet_worker.py
 ```
 
-Le secret reste partagé et l'identifiant est fourni par le client : il n'authentifie pas le processus. Aucun transfert de travail, mécanisme anti-usurpation ou fencing cible n'est implémenté par cette route ; l'essai n'accorde pas d'autorité d'écriture. La v1 et la méthode interne historique restent expérimentales et ne constituent pas une frontière de sécurité. Une migration serait nécessaire pour toute base persistante existante.
+Le comportement de la route v2 et le refus d'une autre tentative après redélivrance ont été rapportés réussis sur Nyx au commit `cabf3bd`. Une extension à exécuter ajoute un transfert expérimental après observation de la fin du processus enregistré : elle associe atomiquement la nouvelle génération à une nouvelle tentative, conserve l'identifiant précédent et distingue répétition identique et transfert incompatible. Le test vérifie le refus tant que le premier processus vit, puis fait accepter et acquitter la redélivrance par la tentative désignée. La tentative de remplacement est attribuée par le harnais ; aucun transfert automatique ni nouvel acquittement ne prouve l'exécution métier.
+
+Le secret reste partagé et l'identifiant est fourni par le client : il n'authentifie pas le processus. Aucun mécanisme anti-usurpation ou fencing cible n'est implémenté par cette route ; l'essai n'accorde pas d'autorité d'écriture. La v1 et la méthode interne historique restent expérimentales et ne constituent pas une frontière de sécurité. Le modèle de transfert expérimental ne couvre pas encore une chaîne complète de tentatives ou la détection distribuée de fin. Une migration serait nécessaire pour toute base persistante existante.
 
 ## Relais hébergé expérimental
 

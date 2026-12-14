@@ -8,6 +8,30 @@ public enum WorkerRecoveryResult { Recovered, AlreadyRecovering, Rejected }
 // the boolean is an assertion, not a proof or a process-liveness check. No target authority is granted.
 public sealed class ExperimentalWorkerRecovery(AdmissionContext db)
 {
+    // Test-only handoff. The caller asserts observed exit; this does not authenticate either process.
+    public async Task<WorkerRecoveryResult> TransferAfterConfirmedExitAsync(
+        Guid eventId, Guid executionId, long expectedGeneration, Guid priorAttemptId, Guid nextAttemptId, bool ownerExitConfirmed, CancellationToken token = default)
+    {
+        if (!ownerExitConfirmed || eventId == Guid.Empty || executionId == Guid.Empty || priorAttemptId == Guid.Empty || nextAttemptId == Guid.Empty
+            || priorAttemptId == nextAttemptId || expectedGeneration < 1 || expectedGeneration == long.MaxValue)
+            return WorkerRecoveryResult.Rejected;
+        await using var tx = await db.Database.BeginTransactionAsync(token);
+        var changed = await db.WorkerClaims
+            .Where(x => x.EventId == eventId && x.ExecutionId == executionId && x.State == "claimed" && x.Generation == expectedGeneration && x.OwnerAttemptId == priorAttemptId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.State, "recovering")
+                .SetProperty(x => x.Generation, expectedGeneration + 1)
+                .SetProperty(x => x.PriorOwnerAttemptId, priorAttemptId)
+                .SetProperty(x => x.OwnerAttemptId, nextAttemptId), token);
+        if (changed == 1)
+        {
+            await tx.CommitAsync(token);
+            return WorkerRecoveryResult.Recovered;
+        }
+        var alreadyTransferred = await db.WorkerClaims.AsNoTracking().AnyAsync(x => x.EventId == eventId && x.ExecutionId == executionId
+            && x.State == "recovering" && x.Generation == expectedGeneration + 1 && x.PriorOwnerAttemptId == priorAttemptId && x.OwnerAttemptId == nextAttemptId, token);
+        return alreadyTransferred ? WorkerRecoveryResult.AlreadyRecovering : WorkerRecoveryResult.Rejected;
+    }
+
     public async Task<WorkerRecoveryResult> RecoverAfterConfirmedExitAsync(
         Guid eventId, Guid executionId, long expectedGeneration, bool ownerExitConfirmed, CancellationToken token = default)
         => await RecoverAsync(eventId, executionId, expectedGeneration, ownerExitConfirmed, null, false, token);

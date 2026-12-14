@@ -48,4 +48,20 @@ public sealed class ExperimentalSupervisedRecovery(ExperimentalWorkerRecovery re
         catch (Win32Exception) { return WorkerRecoveryResult.Rejected; }
         return await recovery.RecoverAfterConfirmedExitForAttemptAsync(eventId, executionId, generation, registration.AttemptId, true, token);
     }
+
+    public async Task<WorkerRecoveryResult> TransferAfterObservedExitAsync(
+        Guid ticket, Guid eventId, Guid executionId, long generation, Guid nextAttemptId, CancellationToken token = default)
+    {
+        Registration? registration;
+        lock (sync) registrations.TryGetValue(ticket, out registration);
+        if (registration is null || registration.EventId != eventId || registration.ExecutionId != executionId || registration.Generation != generation)
+            return WorkerRecoveryResult.Rejected;
+        try
+        {
+            if (!registration.Owner.HasExited) return WorkerRecoveryResult.Rejected;
+        }
+        catch (InvalidOperationException) { return WorkerRecoveryResult.Rejected; }
+        catch (Win32Exception) { return WorkerRecoveryResult.Rejected; }
+        return await recovery.TransferAfterConfirmedExitAsync(eventId, executionId, generation, registration.AttemptId, nextAttemptId, true, token);
+    }
 }

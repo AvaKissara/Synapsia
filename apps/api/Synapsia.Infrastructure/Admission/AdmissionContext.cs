@@ -46,6 +46,7 @@ public sealed class WorkerClaim
     public long Generation { get; set; } = 1;
     // Optional only for the isolated supervisor experiment; existing claim flow does not populate it.
     public Guid? OwnerAttemptId { get; set; }
+    public Guid? PriorOwnerAttemptId { get; set; }
 }
 
 public sealed class Approval
