@@ -1,5 +1,11 @@
 # Socle initial .NET
 
+## Dépendances des essais d'intégration
+
+Les dix projets d'intégration .NET utilisent désormais Testcontainers.PostgreSql et, selon le cas, Testcontainers.RabbitMq `4.17.0`. La restauration locale résout leur dépendance transitive SSH.NET en `2026.0.0` au lieu de `2024.2.0`, concernée par deux alertes élevées antérieures. Les constructeurs reçoivent explicitement les mêmes tags d'image qu'auparavant. Une compilation locale des dix projets et un audit NuGet transitif du projet `WorkerClaimBrokerLossProbe` ont réussi ; les autres projets et environnements n'ont pas fait l'objet d'un audit indépendant complet. Les dépendances transitives et les images ne sont pas verrouillées par digest.
+
+Docker n'étant pas disponible dans l'environnement de développement Windows, l'exécution après mise à jour reste à vérifier sur Nyx : commencer par les essais PostgreSQL et RabbitMQ intégrés et le test de supervision. Les références historiques à Testcontainers `4.8.1` ou aux alertes SSH.NET ci-dessous décrivent les essais lors de leur préparation, pas la version actuelle des projets.
+
 Le endpoint `/health/live` indique que le processus répond ; il ne vérifie ni PostgreSQL, ni RabbitMQ, ni l'aptitude à traiter une admission. Un service et un modèle d'admission expérimentaux sont préparés dans Application et Infrastructure, mais ne sont pas reliés à une route d'admission. Une commande interne expérimentale de prise en charge est désactivée par défaut ; le mécanisme d'identité produit et le service de récupération restent à concevoir.
 
 Avec le SDK .NET 10 installé, depuis la racine du dépôt :

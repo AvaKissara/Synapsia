@@ -18,7 +18,7 @@ static void Check(bool condition, string message)
 try
 {
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-    await using var postgres = new PostgreSqlBuilder().WithImage("postgres:18.4").Build();
+    await using var postgres = new PostgreSqlBuilder("postgres:18.4").Build();
     await postgres.StartAsync(timeout.Token);
     var direct = new NpgsqlConnectionStringBuilder(postgres.GetConnectionString()) { Pooling = false, Timeout = 10, CommandTimeout = 10 };
     var options = new DbContextOptionsBuilder<AdmissionContext>().UseNpgsql(direct.ConnectionString).Options;

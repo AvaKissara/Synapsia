@@ -16,7 +16,7 @@ if (args.Length != 1 || !File.Exists(args[0]))
 try
 {
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-    await using var postgres = new PostgreSqlBuilder().WithImage("postgres:18.4").Build();
+    await using var postgres = new PostgreSqlBuilder("postgres:18.4").Build();
     await postgres.StartAsync(timeout.Token);
     var directConnection = new NpgsqlConnectionStringBuilder(postgres.GetConnectionString())
         { Pooling = false, Timeout = 10, CommandTimeout = 10 };
@@ -44,7 +44,7 @@ try
         } };
         process.StartInfo.ArgumentList.Add(args[0]);
         process.StartInfo.ArgumentList.Add("--host");
-        process.StartInfo.ArgumentList.Add(directConnection.Host);
+        process.StartInfo.ArgumentList.Add(directConnection.Host ?? throw new InvalidOperationException("Hôte PostgreSQL absent"));
         process.StartInfo.ArgumentList.Add("--port");
         process.StartInfo.ArgumentList.Add(directConnection.Port.ToString());
         if (!process.Start()) throw new InvalidOperationException("Démarrage du proxy impossible");

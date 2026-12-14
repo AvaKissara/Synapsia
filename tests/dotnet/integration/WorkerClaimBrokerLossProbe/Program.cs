@@ -125,9 +125,9 @@ static async Task<string> GuardedSyntheticWrite(NpgsqlConnection target, string 
 try
 {
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(600));
-    await using var postgres = new PostgreSqlBuilder().WithImage("postgres:18.4").Build();
+    await using var postgres = new PostgreSqlBuilder("postgres:18.4").Build();
     await postgres.StartAsync(timeout.Token);
-    await using var targetPostgres = new PostgreSqlBuilder().WithImage("postgres:18.4").Build();
+    await using var targetPostgres = new PostgreSqlBuilder("postgres:18.4").Build();
     await targetPostgres.StartAsync(timeout.Token);
     var targetConnection = new NpgsqlConnectionStringBuilder(targetPostgres.GetConnectionString()) { Pooling = false, Timeout = 10, CommandTimeout = 10 };
     await using (var setupTarget = new NpgsqlConnection(targetConnection.ConnectionString))
@@ -136,7 +136,7 @@ try
         await using var create = new NpgsqlCommand("CREATE TABLE public.synthetic_recovery_effects (event_id uuid PRIMARY KEY, execution_id uuid NOT NULL)", setupTarget);
         await create.ExecuteNonQueryAsync(timeout.Token);
     }
-    await using var rabbit = new RabbitMqBuilder().WithImage("rabbitmq:4.4.1").Build();
+    await using var rabbit = new RabbitMqBuilder("rabbitmq:4.4.1").Build();
     await rabbit.StartAsync(timeout.Token);
     var factory = new ConnectionFactory { Uri = new Uri(rabbit.GetConnectionString()), AutomaticRecoveryEnabled = false };
     await using var connection = await factory.CreateConnectionAsync(timeout.Token);

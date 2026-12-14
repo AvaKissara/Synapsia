@@ -18,8 +18,8 @@ static void Check(bool condition, string message)
 try
 {
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-    await using var postgres = new PostgreSqlBuilder().WithImage("postgres:18.4").Build();
-    await using var rabbit = new RabbitMqBuilder().WithImage("rabbitmq:4.4.1").Build();
+    await using var postgres = new PostgreSqlBuilder("postgres:18.4").Build();
+    await using var rabbit = new RabbitMqBuilder("rabbitmq:4.4.1").Build();
     await postgres.StartAsync(timeout.Token);
     await rabbit.StartAsync(timeout.Token);
     var dbOptions = new DbContextOptionsBuilder<AdmissionContext>().UseNpgsql(postgres.GetConnectionString()).Options;

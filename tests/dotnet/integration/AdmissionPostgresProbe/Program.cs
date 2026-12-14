@@ -13,7 +13,7 @@ static void Check(bool condition, string message)
 try
 {
     // Testcontainers creates a new disposable PostgreSQL instance; no existing DB is used.
-    await using var postgres = new PostgreSqlBuilder().WithImage("postgres:18.4").Build();
+    await using var postgres = new PostgreSqlBuilder("postgres:18.4").Build();
     await postgres.StartAsync();
     var options = new DbContextOptionsBuilder<AdmissionContext>()
         .UseNpgsql(postgres.GetConnectionString()).Options;
