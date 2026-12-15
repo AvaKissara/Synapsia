@@ -29,6 +29,8 @@ Le bouton **Vérifier les valeurs et la clé** lit toute la source après contr�
 
 **Comparer à la cible** relit la source et compare les lignes aux clés valides et non dupliquées avec les valeurs mappées visibles par le compte configuré, dans une transaction PostgreSQL en lecture seule. Les lignes aux valeurs entières invalides sont exclues. Pour les types `text`, `integer` et `bigint`, le résultat distingue les lignes absentes de celles qui sont présentes et conformes ou divergentes. Il dépend des droits et des éventuelles politiques de visibilité du compte, reflète un instant donné et ne valide pas les contraintes ou les conditions nécessaires à une migration. Aucun résultat n'est conservé comme simulation ni approbation.
 
+**Générer le rapport de simulation partielle** réunit les contrôles de valeurs, clés et comparaison cible sur la même lecture, avec la référence et l'empreinte de la source, la table et le mapping. Le rapport est affiché et téléchargeable en JSON ; il n'est pas persisté par l'API ni protégé contre la modification. Les détails sont limités à 50 lignes ou groupes, mais les compteurs couvrent tout le fichier. Les comptes d'erreurs et de doublons peuvent se recouper. Ce rapport local ne valide ni les contraintes ni les droits d'insertion et ne vaut pas approbation de migration.
+
 Pour tester les trois résultats avec une cible jetable indépendante des services Compose :
 
 ```bash

@@ -69,16 +69,51 @@
         <button id="check-mapping" type="button">Vérifier le mapping</button>
         <button id="check-values" type="button">Vérifier les valeurs et la clé</button>
         <button id="compare-target" type="button">Comparer à la cible</button>
+        <button id="create-report" type="button">Générer le rapport de simulation partielle</button>
         <p id="mapping-status" class="status" role="status" aria-live="polite"></p>
         <div id="mapping-check-result" role="status" aria-live="polite"></div>
         <div id="value-check-result" role="status" aria-live="polite"></div>
       </form>
     </section>
+    <section id="report-section" class="card" style="margin-top:20px" hidden aria-labelledby="report-title">
+      <h2 id="report-title">Rapport de simulation partielle</h2>
+      <p class="hint">Résultat ponctuel, sans écriture ni approbation. Il ne valide pas les contraintes et ne permet pas de lancer une migration.</p>
+      <div id="report-content"></div>
+      <button id="download-report" type="button">Télécharger le rapport JSON</button>
+    </section>
     <p class="footnote">Première étape locale sur données synthétiques. La simulation et la migration ne sont pas encore disponibles.</p>
   </main>
   <script>
     const form = document.getElementById('import-form'), status = document.getElementById('status'), submit = document.getElementById('submit');
-    let activeSource = null;
+    let activeSource = null, currentReport = null;
+    function clearReport() { currentReport = null; document.getElementById('report-section').hidden = true; document.getElementById('report-content').replaceChildren(); }
+    function showReport(report) {
+      currentReport = report;
+      const content = document.getElementById('report-content'); content.replaceChildren();
+      const lines = [
+        `Généré le ${new Date(report.generatedAtUtc).toLocaleString('fr-FR')}.`,
+        `Source : ${report.source.id} · SHA-256 : ${report.source.sha256}`,
+        `Cible : ${report.target.schema}.${report.target.table} · clé : ${report.target.primaryKey}`,
+        `Mapping : ${report.mapping.map(item => `${item.source} → ${item.target} (${item.type})`).join(' ; ')}`,
+        `${report.source.recordCount} ligne(s) lue(s) ; ${report.values.invalidRows} ligne(s) avec une valeur entière invalide.`,
+        `Clé : ${report.key.invalidKeyRows} invalide(s), ${report.key.duplicateGroups} groupe(s) en double, ${report.key.duplicateRows} ligne(s) concernée(s).`,
+        `Cible : ${report.comparison.examined} ligne(s) comparée(s), ${report.comparison.excluded} exclue(s) ; ${report.comparison.absent} absente(s), ${report.comparison.conforming} conforme(s), ${report.comparison.conflicting} divergente(s).`,
+        'Les comptes d’erreurs et de doublons peuvent se recouper. Les colonnes non mappées, autres types de clés, contraintes, droits et règles de migration ne sont pas validés. La visibilité des lignes dépend du compte et la cible peut changer.'
+      ];
+      for (const text of lines) { const p = document.createElement('p'); p.textContent = text; content.append(p); }
+      function details(title, entries) { if (!entries.length) return; const heading = document.createElement('h3'); heading.textContent = title; content.append(heading); const list = document.createElement('ul'); for (const text of entries) { const item = document.createElement('li'); item.textContent = text; list.append(item); } content.append(list); }
+      details('Premières erreurs de valeurs', report.values.errors.map(row => `Ligne ${row.logicalNumber} : ` + row.reasons.map(reason => `${reason.source} → ${reason.target} : ${reason.reason === 'integer_range' ? 'hors limites' : 'format entier invalide'}`).join(' ; ')));
+      details('Premiers groupes de clés dupliquées', report.key.groups.map(group => `Lignes ${group.logicalNumbers.join(', ')}${group.count > group.logicalNumbers.length ? ` et ${group.count - group.logicalNumbers.length} autre(s)` : ''}`));
+      const labels = { absent: 'absente', conforming: 'présente et conforme', conflicting: 'présente et divergente' };
+      details('Premières lignes comparées à la cible', report.comparison.examples.map(item => `Ligne ${item.logicalNumber} : ${labels[item.status]}`));
+      const cap = document.createElement('p'); cap.className = 'hint'; cap.textContent = 'Détails limités aux 50 premières lignes en erreur, aux 50 premiers groupes (50 lignes par groupe) et aux 50 premières lignes comparées. Les compteurs portent sur tout le fichier.'; content.append(cap);
+      document.getElementById('report-section').hidden = false;
+    }
+    document.getElementById('download-report').addEventListener('click', () => {
+      if (!currentReport) return;
+      const url = URL.createObjectURL(new Blob([JSON.stringify(currentReport, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a'); link.href = url; link.download = `synapsia-simulation-partielle-${currentReport.source.id}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
     // BEGIN MAPPING CHECK
     function checkMapping(table, columns) {
       const problems = [], warnings = [], selected = columns.filter(Boolean), byName = new Map(table.columns.map(column => [column.name, column]));
@@ -104,6 +139,7 @@
     const tableSelect = document.getElementById('discovered-tables'), targetStatus = document.getElementById('target-status'), columnOptions = document.getElementById('target-columns');
     let discoveredTables = [];
     document.getElementById('discover-target').addEventListener('click', async () => {
+      clearReport();
       targetStatus.className = 'status'; targetStatus.textContent = 'Lecture des métadonnées PostgreSQL…';
       tableSelect.disabled = true; tableSelect.replaceChildren(new Option('Sélectionnez une table', '')); columnOptions.replaceChildren(); discoveredTables = [];
       try {
@@ -116,6 +152,7 @@
       } catch (error) { targetStatus.className = 'status error'; targetStatus.textContent = error.message; }
     });
     tableSelect.addEventListener('change', () => {
+      clearReport();
       document.getElementById('mapping-check-result').replaceChildren();
       document.getElementById('value-check-result').replaceChildren();
       columnOptions.replaceChildren(); if (tableSelect.value === '') return;
@@ -125,6 +162,7 @@
       targetStatus.textContent = `${table.columns.length} colonne(s) découvertes. Les contraintes et la compatibilité restent à vérifier.`;
     });
     function showMapping(info) {
+      clearReport();
       activeSource = info; mappingRows.replaceChildren(); mappingStatus.textContent = ''; mappingStatus.className = 'status';
       document.getElementById('mapping-check-result').replaceChildren();
       document.getElementById('value-check-result').replaceChildren();
@@ -148,9 +186,10 @@
       try { localStorage.setItem('synapsia.mapping.v1.' + activeSource.id, JSON.stringify({ table, columns })); mappingStatus.className = 'status'; mappingStatus.textContent = 'Brouillon enregistré dans ce navigateur. Compatibilité PostgreSQL non vérifiée.'; }
       catch (_) { mappingStatus.textContent = 'Impossible d’enregistrer le brouillon dans ce navigateur.'; }
     });
-    mappingForm.addEventListener('input', () => { document.getElementById('mapping-check-result').replaceChildren(); document.getElementById('value-check-result').replaceChildren(); });
+    mappingForm.addEventListener('input', () => { clearReport(); document.getElementById('mapping-check-result').replaceChildren(); document.getElementById('value-check-result').replaceChildren(); });
     async function checkValues(event) {
-      const compareTarget = event.currentTarget.id === 'compare-target';
+      const createReport = event.currentTarget.id === 'create-report', compareTarget = event.currentTarget.id === 'compare-target' || createReport;
+      if (createReport) clearReport();
       const result = document.getElementById('value-check-result'); result.replaceChildren();
       if (!activeSource || tableSelect.value === '') { result.textContent = 'Chargez et sélectionnez une table avant la vérification.'; return; }
       const sourceId = activeSource.id, selectedIndex = tableSelect.value, table = discoveredTables[Number(selectedIndex)];
@@ -158,11 +197,12 @@
       if (tableText !== table.schema + '.' + table.name) { result.textContent = 'Sélectionnez à nouveau la table cible.'; return; }
       const snapshot = JSON.stringify([tableText, columns]); result.textContent = compareTarget ? 'Comparaison en lecture avec la cible…' : 'Vérification de toutes les lignes…';
       try {
-        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId, schema: table.schema, table: table.name, columns, compareTarget }) });
+        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId, schema: table.schema, table: table.name, columns, compareTarget, createReport }) });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error === 'mapping_type_unavailable' ? 'Ce contrôle accepte uniquement les colonnes cibles text, integer et bigint existantes et non générées.' : data.error === 'source_integrity_failed' ? 'La source a été modifiée : importez une nouvelle version.' : data.error === 'invalid_mapping' ? 'Vérifiez les colonnes mappées et leurs doublons.' : data.error === 'primary_key_unmapped' ? 'La clé primaire doit être mappée avant comparaison.' : data.error === 'unsupported_primary_key' ? 'La comparaison nécessite une clé primaire simple integer ou bigint non différée.' : 'La vérification est indisponible.');
         if (!activeSource || activeSource.id !== sourceId || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim())]) !== snapshot) { result.textContent = 'Le mapping a changé ; relancez la vérification.'; return; }
         result.replaceChildren();
+        if (createReport) { showReport(data.report); result.textContent = 'Rapport partiel généré ci-dessous.'; return; }
         if (compareTarget) {
           const c = data.comparison, summary = document.createElement('p'); summary.textContent = `${c.examined} ligne(s) comparée(s) : ${c.absent} absente(s), ${c.conforming} conforme(s), ${c.conflicting} divergente(s). ${c.excluded} ligne(s) exclue(s) pour valeur invalide ou clé dupliquée.`; result.append(summary);
           if (c.examples.length) { const list = document.createElement('ul'), labels = { absent: 'absente', conforming: 'présente et conforme', conflicting: 'présente et divergente' }; for (const example of c.examples) { const item = document.createElement('li'); item.textContent = `Ligne ${example.logicalNumber} : ${labels[example.status]}`; list.append(item); } result.append(list); }
@@ -183,6 +223,7 @@
     }
     document.getElementById('check-values').addEventListener('click', checkValues);
     document.getElementById('compare-target').addEventListener('click', checkValues);
+    document.getElementById('create-report').addEventListener('click', checkValues);
     document.getElementById('check-mapping').addEventListener('click', async () => {
       const result = document.getElementById('mapping-check-result'); result.replaceChildren();
       if (!activeSource || tableSelect.value === '') { result.textContent = 'Chargez les tables et sélectionnez une table avant la vérification.'; return; }

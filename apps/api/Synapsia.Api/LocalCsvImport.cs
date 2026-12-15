@@ -13,7 +13,7 @@ public static class LocalCsvImport
     private const long MaxFileBytes = 52_428_800;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private sealed record SourceInfo(Guid Id, string Sha256, long SizeBytes, string Delimiter, JsonElement Inspection);
-    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns, bool CompareTarget = false);
+    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns, bool CompareTarget = false, bool CreateReport = false);
     private sealed record ValueMapping(int Index, string Name, string Type);
     private sealed class InspectorUnavailableException(string reason) : Exception(reason);
 
@@ -187,7 +187,8 @@ public static class LocalCsvImport
                 var primary = target.Where(pair => pair.Value.SinglePrimaryKey && pair.Value.Type is ("integer" or "bigint")).Select(pair => pair.Key).SingleOrDefault();
                 var keyIndex = primary is null ? -1 : Array.IndexOf(request.Columns, primary);
                 var keyStatus = primary is null ? "unsupported_primary_key" : keyIndex < 0 ? "primary_key_unmapped" : "checked";
-                if (request.CompareTarget && keyStatus != "checked") return Results.UnprocessableEntity(new { error = keyStatus });
+                var compareTarget = request.CompareTarget || request.CreateReport;
+                if (compareTarget && keyStatus != "checked") return Results.UnprocessableEntity(new { error = keyStatus });
                 var script = Path.Combine(Path.GetDirectoryName(inspector)!, "csv_value_check.py");
                 if (!File.Exists(script)) return Results.Json(new { error = "csv_inspector_unavailable" }, statusCode: 503);
                 using var process = new Process { StartInfo = new ProcessStartInfo(python) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 } };
@@ -197,16 +198,29 @@ public static class LocalCsvImport
                 {
                     var output = process.StandardOutput.ReadToEndAsync(http.RequestAborted);
                     var stderr = process.StandardError.ReadToEndAsync(http.RequestAborted);
-                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings, keyStatus, keyIndex, compareTarget = request.CompareTarget }, JsonOptions, http.RequestAborted);
+                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings, keyStatus, keyIndex, compareTarget }, JsonOptions, http.RequestAborted);
                     process.StandardInput.Close();
                     await process.WaitForExitAsync(http.RequestAborted);
                     var text = await output; await stderr;
                     if (process.ExitCode != 0) return Results.Json(new { error = "csv_inspector_unavailable" }, statusCode: 503);
                     using var result = JsonDocument.Parse(text);
                     if (!result.RootElement.GetProperty("ok").GetBoolean()) return Results.Conflict(new { error = result.RootElement.GetProperty("error").GetString() });
-                    if (request.CompareTarget)
+                    if (compareTarget)
                     {
                         var comparison = await CompareTarget(connectionString, request.Schema, request.Table, primary!, mappings, result.RootElement, http.RequestAborted);
+                        if (request.CreateReport)
+                        {
+                            var report = new {
+                                version = 1, generatedAtUtc = DateTimeOffset.UtcNow, status = "partial",
+                                source = new { id = info.Id, sha256 = info.Sha256, delimiter = info.Delimiter, recordCount = result.RootElement.GetProperty("recordCount").GetInt32() },
+                                target = new { schema = request.Schema, table = request.Table, primaryKey = primary },
+                                mapping = mappings.Select(m => new { source = headers[m.Index], target = m.Name, type = m.Type }).ToArray(),
+                                values = new { invalidRows = result.RootElement.GetProperty("invalidRows").GetInt32(), errors = result.RootElement.GetProperty("errors").Clone() },
+                                key = result.RootElement.GetProperty("keyCheck").Clone(), comparison,
+                                limitations = new[] { "numeric_conversion_feasibility_only", "single_integer_primary_key_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_permissions_and_schema_compatibility_not_validated", "no_approval_or_migration" }
+                            };
+                            return Results.Ok(new { report });
+                        }
                         return Results.Ok(new { comparison });
                     }
                     return Results.Ok(result.RootElement.Clone());

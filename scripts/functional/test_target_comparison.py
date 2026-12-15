@@ -100,6 +100,21 @@ def main():
             if 'Alice' in json.dumps(response) or 'Bob' in json.dumps(response):
                 raise RuntimeError('La réponse contient des valeurs brutes')
             print('OK Aucune valeur brute dans la réponse')
+            report_request = json.dumps({'sourceId': source['id'], 'schema': 'public', 'table': 'compare_fixture',
+                                         'columns': ['id', 'name'], 'createReport': True}).encode()
+            status, response = request(base, 'POST', '/api/local/target/check-values', report_request, {'Content-Type': 'application/json'})
+            if status != 200:
+                raise RuntimeError(f'Rapport refusé : HTTP {status}, {response}')
+            report = response['report']
+            if (report['status'] != 'partial' or report['source']['id'] != source['id'] or report['source']['sha256'] != source['sha256']
+                    or report['target']['table'] != 'compare_fixture' or report['target']['primaryKey'] != 'id'
+                    or report['mapping'] != [{'source': 'id', 'target': 'id', 'type': 'bigint'}, {'source': 'name', 'target': 'name', 'type': 'text'}]
+                    or report['values']['invalidRows'] != 1 or report['key']['duplicateRows'] != 2
+                    or any(report['comparison'].get(key) != value for key, value in expected.items())):
+                raise RuntimeError('Rapport incohérent avec la source, le mapping ou les contrôles')
+            if 'Alice' in json.dumps(report) or 'Bob' in json.dumps(report):
+                raise RuntimeError('Le rapport contient des valeurs brutes')
+            print('OK Rapport partiel lié à la source, au mapping et aux contrôles')
             final = command('docker', 'exec', container, 'psql', '-X', '-A', '-t', '-U', 'postgres', '-c',
                             "SELECT string_agg(id::text || ':' || name, ',' ORDER BY id) FROM public.compare_fixture")
             if final != '1:Alice,2:Autre':
