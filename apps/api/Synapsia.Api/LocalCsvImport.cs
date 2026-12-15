@@ -13,7 +13,8 @@ public static class LocalCsvImport
     private const long MaxFileBytes = 52_428_800;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private sealed record SourceInfo(Guid Id, string Sha256, long SizeBytes, string Delimiter, JsonElement Inspection);
-    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns);
+    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns, bool CompareTarget = false);
+    private sealed record ValueMapping(int Index, string Name, string Type);
     private sealed class InspectorUnavailableException(string reason) : Exception(reason);
 
     public static void Map(WebApplication app)
@@ -175,17 +176,18 @@ public static class LocalCsvImport
                     await using var reader = await command.ExecuteReaderAsync(http.RequestAborted);
                     while (await reader.ReadAsync(http.RequestAborted)) target[reader.GetString(0)] = (reader.GetString(1), reader.GetBoolean(2), reader.GetBoolean(3));
                 }
-                var mappings = new List<object>();
+                var mappings = new List<ValueMapping>();
                 for (var index = 0; index < request.Columns.Length; index++)
                 {
                     var name = request.Columns[index]; if (name.Length == 0) continue;
                     if (!target.TryGetValue(name, out var column) || column.Generated || column.Type is not ("text" or "integer" or "bigint"))
                         return Results.UnprocessableEntity(new { error = "mapping_type_unavailable" });
-                    mappings.Add(new { index, name, type = column.Type });
+                    mappings.Add(new ValueMapping(index, name, column.Type));
                 }
                 var primary = target.Where(pair => pair.Value.SinglePrimaryKey && pair.Value.Type is ("integer" or "bigint")).Select(pair => pair.Key).SingleOrDefault();
                 var keyIndex = primary is null ? -1 : Array.IndexOf(request.Columns, primary);
                 var keyStatus = primary is null ? "unsupported_primary_key" : keyIndex < 0 ? "primary_key_unmapped" : "checked";
+                if (request.CompareTarget && keyStatus != "checked") return Results.UnprocessableEntity(new { error = keyStatus });
                 var script = Path.Combine(Path.GetDirectoryName(inspector)!, "csv_value_check.py");
                 if (!File.Exists(script)) return Results.Json(new { error = "csv_inspector_unavailable" }, statusCode: 503);
                 using var process = new Process { StartInfo = new ProcessStartInfo(python) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 } };
@@ -195,13 +197,18 @@ public static class LocalCsvImport
                 {
                     var output = process.StandardOutput.ReadToEndAsync(http.RequestAborted);
                     var stderr = process.StandardError.ReadToEndAsync(http.RequestAborted);
-                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings, keyStatus, keyIndex }, JsonOptions, http.RequestAborted);
+                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings, keyStatus, keyIndex, compareTarget = request.CompareTarget }, JsonOptions, http.RequestAborted);
                     process.StandardInput.Close();
                     await process.WaitForExitAsync(http.RequestAborted);
                     var text = await output; await stderr;
                     if (process.ExitCode != 0) return Results.Json(new { error = "csv_inspector_unavailable" }, statusCode: 503);
                     using var result = JsonDocument.Parse(text);
                     if (!result.RootElement.GetProperty("ok").GetBoolean()) return Results.Conflict(new { error = result.RootElement.GetProperty("error").GetString() });
+                    if (request.CompareTarget)
+                    {
+                        var comparison = await CompareTarget(connectionString, request.Schema, request.Table, primary!, mappings, result.RootElement, http.RequestAborted);
+                        return Results.Ok(new { comparison });
+                    }
                     return Results.Ok(result.RootElement.Clone());
                 }
                 finally { if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); } }
@@ -212,6 +219,55 @@ public static class LocalCsvImport
                 return Results.Json(new { error = "value_check_unavailable" }, statusCode: 503);
             }
         });
+    }
+
+    private static async Task<object> CompareTarget(string connectionString, string schema, string table, string key, List<ValueMapping> mappings, JsonElement result, CancellationToken token)
+    {
+        var candidates = result.GetProperty("candidates").EnumerateArray().Select(e => e.Clone()).ToArray();
+        var keyPosition = mappings.FindIndex(mapping => mapping.Name == key);
+        var quote = new NpgsqlCommandBuilder();
+        var fields = string.Join(", ", mappings.Select(mapping => quote.QuoteIdentifier(mapping.Name)));
+        var sql = $"SELECT {fields} FROM {quote.QuoteIdentifier(schema)}.{quote.QuoteIdentifier(table)} WHERE {quote.QuoteIdentifier(key)} = ANY (@keys)";
+        var absent = 0; var conforming = 0; var conflicting = 0;
+        var examples = new List<object>();
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, token);
+        await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction)) await readOnly.ExecuteNonQueryAsync(token);
+        foreach (var batch in candidates.Chunk(500))
+        {
+            var found = new Dictionary<long, object?[]>();
+            await using (var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = 30 })
+            {
+                command.Parameters.AddWithValue("keys", batch.Select(row => row.GetProperty("key").GetInt64()).ToArray());
+                await using var reader = await command.ExecuteReaderAsync(token);
+                while (await reader.ReadAsync(token))
+                {
+                    var values = new object?[mappings.Count];
+                    for (var index = 0; index < values.Length; index++) values[index] = reader.IsDBNull(index) ? null : reader.GetValue(index);
+                    found.Add(Convert.ToInt64(values[keyPosition]), values);
+                }
+            }
+            foreach (var row in batch)
+            {
+                var number = row.GetProperty("logicalNumber").GetInt32();
+                string status;
+                if (!found.TryGetValue(row.GetProperty("key").GetInt64(), out var actual)) { absent++; status = "absent"; }
+                else
+                {
+                    var expected = row.GetProperty("values"); var equal = true;
+                    for (var index = 0; index < mappings.Count; index++)
+                    {
+                        if (actual[index] is null || (mappings[index].Type == "text"
+                            ? !string.Equals((string)actual[index]!, expected[index].GetString(), StringComparison.Ordinal)
+                            : Convert.ToInt64(actual[index]) != expected[index].GetInt64())) { equal = false; break; }
+                    }
+                    if (equal) { conforming++; status = "conforming"; } else { conflicting++; status = "conflicting"; }
+                }
+                if (examples.Count < 50) examples.Add(new { logicalNumber = number, status });
+            }
+        }
+        return new { examined = candidates.Length, excluded = result.GetProperty("recordCount").GetInt32() - candidates.Length, absent, conforming, conflicting, examples };
     }
 
     private static string? FindRepositoryRoot(string start)

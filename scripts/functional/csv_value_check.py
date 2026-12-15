@@ -29,6 +29,7 @@ def check(path, config):
     key_index = config.get('keyIndex', -1)
     keys = {}
     invalid_keys = 0
+    candidates = []
     for row in reader:
         count += 1
         if count > MAX_RECORDS or len(row) != len(headers):
@@ -36,22 +37,28 @@ def check(path, config):
         check_values(row)
         reasons = []
         key_value = None
+        converted = []
         for column in config['columns']:
             value = row[column['index']]
             if column['type'] not in ('integer', 'bigint'):
+                converted.append(value)
                 continue
             if not re.fullmatch(r'[+-]?[0-9]+', value, flags=re.ASCII):
                 reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': 'integer_format'})
+                converted.append(None)
                 continue
             magnitude = value.lstrip('+-').lstrip('0') or '0'
             if len(magnitude) > 19:
                 reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': 'integer_range'})
+                converted.append(None)
                 continue
             number = int(('-' if value.startswith('-') else '') + magnitude)
             limit = 31 if column['type'] == 'integer' else 63
             if number < -(1 << limit) or number >= (1 << limit):
                 reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': 'integer_range'})
+                converted.append(None)
                 continue
+            converted.append(number)
             if key_status == 'checked' and column['index'] == key_index:
                 key_value = number
         if key_status == 'checked':
@@ -63,13 +70,18 @@ def check(path, config):
             invalid_rows += 1
             if len(errors) < 50:
                 errors.append({'logicalNumber': count, 'reasons': reasons})
+        elif config.get('compareTarget') and key_status == 'checked':
+            candidates.append({'logicalNumber': count, 'key': key_value, 'values': converted})
     key_check = {'status': key_status}
     if key_status == 'checked':
         duplicates = [numbers for numbers in keys.values() if len(numbers) > 1]
         key_check.update({'invalidKeyRows': invalid_keys, 'duplicateGroups': len(duplicates),
                           'duplicateRows': sum(len(numbers) for numbers in duplicates),
                           'groups': [{'logicalNumbers': numbers[:50], 'count': len(numbers)} for numbers in duplicates[:50]]})
-    return {'ok': True, 'recordCount': count, 'invalidRows': invalid_rows, 'errors': errors, 'keyCheck': key_check}
+    result = {'ok': True, 'recordCount': count, 'invalidRows': invalid_rows, 'errors': errors, 'keyCheck': key_check}
+    if config.get('compareTarget') and key_status == 'checked':
+        result['candidates'] = [item for item in candidates if item['key'] is not None and len(keys[item['key']]) == 1]
+    return result
 
 
 def main():

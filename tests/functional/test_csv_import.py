@@ -27,7 +27,7 @@ class CsvInspectionTests(unittest.TestCase):
             path.write_bytes(data)
             config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ',', 'headers': ['id', 'amount'],
                       'columns': [{'index': 0, 'name': 'client_id', 'type': 'bigint'}, {'index': 1, 'name': 'amount', 'type': 'integer'}],
-                      'keyStatus': 'checked', 'keyIndex': 0}
+                      'keyStatus': 'checked', 'keyIndex': 0, 'compareTarget': True}
             result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
             actual = json.loads(result.stdout)
             self.assertEqual(actual['keyCheck']['duplicateGroups'], 3)
@@ -36,6 +36,20 @@ class CsvInspectionTests(unittest.TestCase):
             self.assertEqual(actual['keyCheck']['groups'][0]['logicalNumbers'], [1, 22])
             self.assertEqual(actual['keyCheck']['groups'][2]['logicalNumbers'], [24, 25])
             self.assertEqual(actual['invalidRows'], 2)
+            self.assertEqual(actual['candidates'], [])
+
+    def test_comparison_candidates_exclude_invalid_and_duplicate_keys(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = b'id,name,amount\n1,Alice,3\n2,Bob,5\n02,Bobby,6\n3,Invalid,bad\n4,Charlie,-2\n'
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ',', 'headers': ['id', 'name', 'amount'],
+                      'columns': [{'index': 0, 'name': 'client_id', 'type': 'bigint'}, {'index': 1, 'name': 'name', 'type': 'text'}, {'index': 2, 'name': 'amount', 'type': 'integer'}],
+                      'keyStatus': 'checked', 'keyIndex': 0, 'compareTarget': True}
+            result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+            actual = json.loads(result.stdout)
+            self.assertEqual(actual['candidates'], [{'logicalNumber': 1, 'key': 1, 'values': [1, 'Alice', 3]}, {'logicalNumber': 5, 'key': 4, 'values': [4, 'Charlie', -2]}])
 
     def test_value_check_integer_bounds_and_captured_source(self):
         script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'

@@ -68,6 +68,7 @@
         <button type="submit">Enregistrer le brouillon</button>
         <button id="check-mapping" type="button">Vérifier le mapping</button>
         <button id="check-values" type="button">Vérifier les valeurs et la clé</button>
+        <button id="compare-target" type="button">Comparer à la cible</button>
         <p id="mapping-status" class="status" role="status" aria-live="polite"></p>
         <div id="mapping-check-result" role="status" aria-live="polite"></div>
         <div id="value-check-result" role="status" aria-live="polite"></div>
@@ -148,19 +149,27 @@
       catch (_) { mappingStatus.textContent = 'Impossible d’enregistrer le brouillon dans ce navigateur.'; }
     });
     mappingForm.addEventListener('input', () => { document.getElementById('mapping-check-result').replaceChildren(); document.getElementById('value-check-result').replaceChildren(); });
-    document.getElementById('check-values').addEventListener('click', async () => {
+    async function checkValues(event) {
+      const compareTarget = event.currentTarget.id === 'compare-target';
       const result = document.getElementById('value-check-result'); result.replaceChildren();
       if (!activeSource || tableSelect.value === '') { result.textContent = 'Chargez et sélectionnez une table avant la vérification.'; return; }
       const sourceId = activeSource.id, selectedIndex = tableSelect.value, table = discoveredTables[Number(selectedIndex)];
       const tableText = document.getElementById('target-table').value.trim(), columns = Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim());
       if (tableText !== table.schema + '.' + table.name) { result.textContent = 'Sélectionnez à nouveau la table cible.'; return; }
-      const snapshot = JSON.stringify([tableText, columns]); result.textContent = 'Vérification de toutes les lignes…';
+      const snapshot = JSON.stringify([tableText, columns]); result.textContent = compareTarget ? 'Comparaison en lecture avec la cible…' : 'Vérification de toutes les lignes…';
       try {
-        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId, schema: table.schema, table: table.name, columns }) });
+        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId, schema: table.schema, table: table.name, columns, compareTarget }) });
         const data = await response.json();
-        if (!response.ok) throw new Error(data.error === 'mapping_type_unavailable' ? 'Ce contrôle accepte uniquement les colonnes cibles text, integer et bigint existantes et non générées.' : data.error === 'source_integrity_failed' ? 'La source a été modifiée : importez une nouvelle version.' : data.error === 'invalid_mapping' ? 'Vérifiez les colonnes mappées et leurs doublons.' : 'La vérification des valeurs est indisponible.');
+        if (!response.ok) throw new Error(data.error === 'mapping_type_unavailable' ? 'Ce contrôle accepte uniquement les colonnes cibles text, integer et bigint existantes et non générées.' : data.error === 'source_integrity_failed' ? 'La source a été modifiée : importez une nouvelle version.' : data.error === 'invalid_mapping' ? 'Vérifiez les colonnes mappées et leurs doublons.' : data.error === 'primary_key_unmapped' ? 'La clé primaire doit être mappée avant comparaison.' : data.error === 'unsupported_primary_key' ? 'La comparaison nécessite une clé primaire simple integer ou bigint non différée.' : 'La vérification est indisponible.');
         if (!activeSource || activeSource.id !== sourceId || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim())]) !== snapshot) { result.textContent = 'Le mapping a changé ; relancez la vérification.'; return; }
-        result.replaceChildren(); const summary = document.createElement('p'); summary.textContent = `${data.recordCount} ligne(s) examinée(s) ; ${data.invalidRows} ligne(s) avec une valeur entière invalide.`; result.append(summary);
+        result.replaceChildren();
+        if (compareTarget) {
+          const c = data.comparison, summary = document.createElement('p'); summary.textContent = `${c.examined} ligne(s) comparée(s) : ${c.absent} absente(s), ${c.conforming} conforme(s), ${c.conflicting} divergente(s). ${c.excluded} ligne(s) exclue(s) pour valeur invalide ou clé dupliquée.`; result.append(summary);
+          if (c.examples.length) { const list = document.createElement('ul'), labels = { absent: 'absente', conforming: 'présente et conforme', conflicting: 'présente et divergente' }; for (const example of c.examples) { const item = document.createElement('li'); item.textContent = `Ligne ${example.logicalNumber} : ${labels[example.status]}`; list.append(item); } result.append(list); }
+          if (c.examined > c.examples.length) { const more = document.createElement('p'); more.textContent = 'Seules les 50 premières lignes comparées sont affichées.'; result.append(more); }
+          const limits = document.createElement('p'); limits.className = 'hint'; limits.textContent = 'Lecture ponctuelle avec le compte configuré, limitée aux valeurs mappées. Les résultats peuvent changer ; la visibilité des lignes, les contraintes et l’éligibilité à migrer restent à vérifier.'; result.append(limits); return;
+        }
+        const summary = document.createElement('p'); summary.textContent = `${data.recordCount} ligne(s) examinée(s) ; ${data.invalidRows} ligne(s) avec une valeur entière invalide.`; result.append(summary);
         if (data.errors.length) { const list = document.createElement('ul'); for (const row of data.errors) { const item = document.createElement('li'); item.textContent = `Ligne ${row.logicalNumber} : ` + row.reasons.map(reason => `${reason.source} → ${reason.target} : ${reason.reason === 'integer_range' ? 'hors limites' : 'format entier invalide'}`).join(' ; '); list.append(item); } result.append(list); }
         if (data.invalidRows > data.errors.length) { const more = document.createElement('p'); more.textContent = 'Seules les 50 premières lignes en erreur sont affichées.'; result.append(more); }
         const key = data.keyCheck, keySummary = document.createElement('p');
@@ -171,7 +180,9 @@
         } else { keySummary.textContent = key.status === 'primary_key_unmapped' ? 'Clé primaire non contrôlée : elle n’est pas mappée.' : 'Clé non contrôlée : seule une clé primaire simple integer ou bigint non différée est prise en charge.'; result.append(keySummary); }
         const limits = document.createElement('p'); limits.className = 'hint'; limits.textContent = 'Contrôle sans écriture : faisabilité de conversion des entiers, sans espace ni conversion implicite. Contraintes, conflits en cible et éligibilité à la migration restent à vérifier.'; result.append(limits);
       } catch (error) { result.textContent = error.message; }
-    });
+    }
+    document.getElementById('check-values').addEventListener('click', checkValues);
+    document.getElementById('compare-target').addEventListener('click', checkValues);
     document.getElementById('check-mapping').addEventListener('click', async () => {
       const result = document.getElementById('mapping-check-result'); result.replaceChildren();
       if (!activeSource || tableSelect.value === '') { result.textContent = 'Chargez les tables et sélectionnez une table avant la vérification.'; return; }
