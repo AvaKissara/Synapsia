@@ -3,6 +3,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Npgsql;
 
 namespace Synapsia.Api;
 
@@ -12,6 +13,7 @@ public static class LocalCsvImport
     private const long MaxFileBytes = 52_428_800;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private sealed record SourceInfo(Guid Id, string Sha256, long SizeBytes, string Delimiter, JsonElement Inspection);
+    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns);
     private sealed class InspectorUnavailableException(string reason) : Exception(reason);
 
     public static void Map(WebApplication app)
@@ -127,6 +129,82 @@ public static class LocalCsvImport
             {
                 app.Logger.LogWarning("CSV source unavailable: {ErrorType}", error.GetType().Name);
                 return Results.Conflict(new { error = "source_unavailable" });
+            }
+        });
+
+        app.MapPost("/api/local/target/check-values", async (HttpContext http) =>
+        {
+            if (!IsLocal(http)) return Results.StatusCode(403);
+            if (http.Request.ContentLength is null or > 32768) return Results.BadRequest(new { error = "invalid_mapping" });
+            ValueCheckRequest? request;
+            try { request = await JsonSerializer.DeserializeAsync<ValueCheckRequest>(http.Request.Body, JsonOptions, http.RequestAborted); }
+            catch (JsonException) { return Results.BadRequest(new { error = "invalid_mapping" }); }
+            if (request is null || request.SourceId == Guid.Empty || string.IsNullOrEmpty(request.Schema) || string.IsNullOrEmpty(request.Table) || request.Columns is null || request.Columns.Length > 50 || request.Columns.Any(c => c is null || c.Length > 255))
+                return Results.BadRequest(new { error = "invalid_mapping" });
+            var selected = request.Columns.Where(c => c.Length > 0).ToArray();
+            if (selected.Length == 0 || selected.Distinct(StringComparer.Ordinal).Count() != selected.Length)
+                return Results.BadRequest(new { error = "invalid_mapping" });
+            var connectionString = app.Configuration["LocalTarget:ConnectionString"];
+            if (string.IsNullOrWhiteSpace(connectionString)) return Results.Json(new { error = "target_not_configured" }, statusCode: 503);
+            var directory = Path.Combine(root, request.SourceId.ToString("N"));
+            var path = Path.Combine(directory, "source.csv");
+            var metadata = Path.Combine(directory, "metadata.json");
+            try
+            {
+                if (!File.Exists(path) || !File.Exists(metadata)) return Results.NotFound(new { error = "source_unavailable" });
+                var info = JsonSerializer.Deserialize<SourceInfo>(await File.ReadAllTextAsync(metadata, http.RequestAborted), JsonOptions);
+                if (info is null || info.Id != request.SourceId) return Results.Conflict(new { error = "source_integrity_failed" });
+                var headers = info.Inspection.GetProperty("headers").EnumerateArray().Select(e => e.GetString() ?? "").ToArray();
+                if (headers.Length != request.Columns.Length) return Results.BadRequest(new { error = "invalid_mapping" });
+                var target = new Dictionary<string, (string Type, bool Generated)>(StringComparer.Ordinal);
+                await using (var connection = new NpgsqlConnection(connectionString))
+                {
+                    await connection.OpenAsync(http.RequestAborted);
+                    const string query = """
+                        SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attgenerated <> '' OR a.attidentity <> ''
+                        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                        JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+                        WHERE n.nspname = @schema AND c.relname = @table AND c.relkind = 'r'
+                          AND a.attnum > 0 AND NOT a.attisdropped
+                          AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
+                        """;
+                    await using var command = new NpgsqlCommand(query, connection) { CommandTimeout = 10 };
+                    command.Parameters.AddWithValue("schema", request.Schema); command.Parameters.AddWithValue("table", request.Table);
+                    await using var reader = await command.ExecuteReaderAsync(http.RequestAborted);
+                    while (await reader.ReadAsync(http.RequestAborted)) target[reader.GetString(0)] = (reader.GetString(1), reader.GetBoolean(2));
+                }
+                var mappings = new List<object>();
+                for (var index = 0; index < request.Columns.Length; index++)
+                {
+                    var name = request.Columns[index]; if (name.Length == 0) continue;
+                    if (!target.TryGetValue(name, out var column) || column.Generated || column.Type is not ("text" or "integer" or "bigint"))
+                        return Results.UnprocessableEntity(new { error = "mapping_type_unavailable" });
+                    mappings.Add(new { index, name, type = column.Type });
+                }
+                var script = Path.Combine(Path.GetDirectoryName(inspector)!, "csv_value_check.py");
+                if (!File.Exists(script)) return Results.Json(new { error = "csv_inspector_unavailable" }, statusCode: 503);
+                using var process = new Process { StartInfo = new ProcessStartInfo(python) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 } };
+                process.StartInfo.ArgumentList.Add(script); process.StartInfo.ArgumentList.Add(path);
+                if (!process.Start()) throw new InvalidOperationException("Value checker did not start");
+                try
+                {
+                    var output = process.StandardOutput.ReadToEndAsync(http.RequestAborted);
+                    var stderr = process.StandardError.ReadToEndAsync(http.RequestAborted);
+                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings }, JsonOptions, http.RequestAborted);
+                    process.StandardInput.Close();
+                    await process.WaitForExitAsync(http.RequestAborted);
+                    var text = await output; await stderr;
+                    if (process.ExitCode != 0) return Results.Json(new { error = "csv_inspector_unavailable" }, statusCode: 503);
+                    using var result = JsonDocument.Parse(text);
+                    if (!result.RootElement.GetProperty("ok").GetBoolean()) return Results.Conflict(new { error = result.RootElement.GetProperty("error").GetString() });
+                    return Results.Ok(result.RootElement.Clone());
+                }
+                finally { if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); } }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NpgsqlException or System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException or TimeoutException)
+            {
+                app.Logger.LogWarning("CSV value check unavailable: {ErrorType}", error.GetType().Name);
+                return Results.Json(new { error = "value_check_unavailable" }, statusCode: 503);
             }
         });
     }

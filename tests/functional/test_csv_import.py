@@ -19,6 +19,27 @@ API = ROOT / "apps" / "api" / "Synapsia.Api" / "Synapsia.Api.csproj"
 
 
 class CsvInspectionTests(unittest.TestCase):
+    def test_value_check_integer_bounds_and_captured_source(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = (b'id,name\n' + b'1,Alice\n' * 21 + b'-9223372036854775808,ok\n'
+                    + b'9223372036854775808,large\n 1,space\n,empty\n')
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ',', 'headers': ['id', 'name'],
+                      'columns': [{'index': 0, 'name': 'client_id', 'type': 'bigint'}, {'index': 1, 'name': 'name', 'type': 'text'}]}
+            def run():
+                result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+                return json.loads(result.stdout)
+            actual = run()
+            self.assertEqual(actual['recordCount'], 25)
+            self.assertEqual(actual['invalidRows'], 3)
+            self.assertEqual([row['logicalNumber'] for row in actual['errors']], [23, 24, 25])
+            self.assertEqual([row['reasons'][0]['reason'] for row in actual['errors']], ['integer_range', 'integer_format', 'integer_format'])
+            self.assertNotIn('Alice', json.dumps(actual))
+            path.write_bytes(data.replace(b'Alice', b'ALICE'))
+            self.assertEqual(run()['error'], 'source_integrity_failed')
+
     def test_profile_counts_all_records_and_preserves_whitespace(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "source.csv"
