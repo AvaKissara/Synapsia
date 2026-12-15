@@ -38,6 +38,7 @@ var app = builder.Build();
 
 app.MapGet("/health/live", () => Results.Ok(new { status = "alive" }));
 Synapsia.Api.LocalCsvImport.Map(app);
+Synapsia.Api.LocalTargetDiscovery.Map(app);
 if (workerEnabled)
     Synapsia.Api.ExperimentalWorkerEndpoint.Map(app, workerSecret!);
 

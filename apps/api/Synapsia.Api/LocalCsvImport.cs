@@ -142,7 +142,7 @@ public static class LocalCsvImport
         return null;
     }
 
-    private static bool IsLocal(HttpContext http)
+    internal static bool IsLocal(HttpContext http)
     {
         if (http.Connection.RemoteIpAddress is not IPAddress address || !IPAddress.IsLoopback(address)) return false;
         var host = http.Request.Host.Host;

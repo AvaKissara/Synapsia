@@ -86,6 +86,7 @@ class LocalImportTests(unittest.TestCase):
         environment["CsvImport__StoragePath"] = cls.temp.name
         environment["CsvImport__Python"] = sys.executable
         environment.pop("CsvImport__Inspector", None)
+        environment.pop("LocalTarget__ConnectionString", None)
         cls.process = subprocess.Popen(["dotnet", "run", "--no-build", "--project", str(API), "--urls", cls.base], cwd=cls.temp.name, env=environment,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(150):
@@ -159,6 +160,13 @@ class LocalImportTests(unittest.TestCase):
         self.assertEqual(status, 409, body)
         self.assertEqual(json.loads(body)["error"], "source_integrity_failed")
         status, _ = self.request("GET", "/", headers={"Origin": "https://example.com"})
+        self.assertEqual(status, 403)
+
+    def test_target_discovery_requires_configuration_and_local_origin(self):
+        status, body = self.request("GET", "/api/local/target/tables")
+        self.assertEqual(status, 503)
+        self.assertEqual(json.loads(body)["error"], "target_not_configured")
+        status, _ = self.request("GET", "/api/local/target/tables", headers={"Origin": "https://example.com"})
         self.assertEqual(status, 403)
 
 

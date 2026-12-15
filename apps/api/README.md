@@ -10,7 +10,20 @@ dotnet run --project apps/api/Synapsia.Api/Synapsia.Api.csproj --urls http://127
 
 Ouvrir `http://127.0.0.1:5080/`, choisir un fichier CSV synthétique et son séparateur, puis sélectionner **Importer et vérifier**. L'interface affiche la référence de version, l'empreinte SHA-256, les colonnes, le nombre d'enregistrements et les 20 premières lignes logiques. La référence dans l'adresse permet de retrouver la version après rechargement. Une vérification d'empreinte et de taille précède chaque consultation ; un fichier modifié est refusé.
 
-Cette première tranche accepte UTF-8 avec BOM facultatif, virgule ou point-virgule et en-tête obligatoire ; elle applique les limites du MVP et vérifie la structure de l'ensemble du fichier. Elle utilise Python et les règles du lecteur expérimental `scripts/experimental/spike03_csv_candidate.py`. Les versions sont créées dans `.local/sources/`, sans point d'API de remplacement ; une nouvelle importation crée une nouvelle référence. Le stockage local et ses métadonnées ne sont pas protégés contre une modification hostile, et la durabilité après panne système n'est pas qualifiée. Cette tranche ne crée pas encore de projet ou de révision et ne réalise ni mapping, ni simulation, ni écriture cible. Utiliser uniquement des données synthétiques en local.
+Cette première tranche accepte UTF-8 avec BOM facultatif, virgule ou point-virgule et en-tête obligatoire ; elle applique les limites du MVP et vérifie la structure de l'ensemble du fichier. Elle utilise Python et les règles du lecteur expérimental `scripts/experimental/spike03_csv_candidate.py`. Les versions sont créées dans `.local/sources/`, sans point d'API de remplacement ; une nouvelle importation crée une nouvelle référence. Le stockage local et ses métadonnées ne sont pas protégés contre une modification hostile, et la durabilité après panne système n'est pas qualifiée. Un brouillon de mapping est conservé dans le navigateur ; aucun projet, révision, simulation ou écriture cible n'est encore créé. Utiliser uniquement des données synthétiques en local.
+
+### Découvrir la cible PostgreSQL synthétique
+
+Pour rendre accessible depuis l'hôte la cible expérimentale existante uniquement sur la boucle locale :
+
+```bash
+docker compose -f compose.yaml -f compose.local-target.yaml up -d postgres-target
+export PGPASSWORD="$(cat .local/secrets/target_writer_password)"
+LocalTarget__ConnectionString='Host=127.0.0.1;Port=55432;Database=synapsia_target;Username=synapsia_writer' \
+  dotnet run --project apps/api/Synapsia.Api/Synapsia.Api.csproj --urls http://127.0.0.1:5080
+```
+
+Depuis une source importée, cliquer sur **Charger les tables PostgreSQL**, puis sélectionner `public.experimental_clients`. La liste montre les tables ordinaires accessibles en lecture et les colonnes, leurs types, nullabilité et identité/génération. La configuration reste côté API. Cette découverte ne vérifie pas les contraintes, les types pris en charge ni l'aptitude à migrer. Le formulaire conserve les noms saisis dans un brouillon local au navigateur. La cible expérimentale et son compte doivent avoir été initialisés au préalable ; aucun secret ne doit être ajouté au dépôt. Après l'arrêt de l'API, `unset PGPASSWORD` retire cette variable du shell courant.
 
 Pour choisir un interpréteur ou un stockage distinct, fournir `CsvImport__Python` et `CsvImport__StoragePath` via l'environnement. `CsvImport__Inspector` permet de définir le chemin absolu du script d'inspection si l'API est lancée depuis un autre répertoire. Les fichiers de la version sont nécessaires pour la retrouver ; ne pas effacer `.local/sources/` si elle doit être conservée.
 
