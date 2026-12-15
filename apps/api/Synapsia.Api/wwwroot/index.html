@@ -67,7 +67,7 @@
         <p class="hint">Laissez vide pour ne pas mapper une colonne source. Chaque colonne cible doit être renseignée au plus une fois.</p>
         <button type="submit">Enregistrer le brouillon</button>
         <button id="check-mapping" type="button">Vérifier le mapping</button>
-        <button id="check-values" type="button">Vérifier les valeurs du CSV</button>
+        <button id="check-values" type="button">Vérifier les valeurs et la clé</button>
         <p id="mapping-status" class="status" role="status" aria-live="polite"></p>
         <div id="mapping-check-result" role="status" aria-live="polite"></div>
         <div id="value-check-result" role="status" aria-live="polite"></div>
@@ -163,7 +163,13 @@
         result.replaceChildren(); const summary = document.createElement('p'); summary.textContent = `${data.recordCount} ligne(s) examinée(s) ; ${data.invalidRows} ligne(s) avec une valeur entière invalide.`; result.append(summary);
         if (data.errors.length) { const list = document.createElement('ul'); for (const row of data.errors) { const item = document.createElement('li'); item.textContent = `Ligne ${row.logicalNumber} : ` + row.reasons.map(reason => `${reason.source} → ${reason.target} : ${reason.reason === 'integer_range' ? 'hors limites' : 'format entier invalide'}`).join(' ; '); list.append(item); } result.append(list); }
         if (data.invalidRows > data.errors.length) { const more = document.createElement('p'); more.textContent = 'Seules les 50 premières lignes en erreur sont affichées.'; result.append(more); }
-        const limits = document.createElement('p'); limits.className = 'hint'; limits.textContent = 'Contrôle sans écriture : faisabilité de conversion des entiers, sans espace ni conversion implicite. Clés, contraintes, conflits et éligibilité à la migration restent à vérifier.'; result.append(limits);
+        const key = data.keyCheck, keySummary = document.createElement('p');
+        if (key.status === 'checked') {
+          keySummary.textContent = `Clé primaire entière : ${key.duplicateGroups} groupe(s) en double, ${key.duplicateRows} ligne(s) concernée(s), ${key.invalidKeyRows} clé(s) invalide(s).`; result.append(keySummary);
+          if (key.groups.length) { const list = document.createElement('ul'); for (const group of key.groups) { const item = document.createElement('li'); item.textContent = `Lignes ${group.logicalNumbers.join(', ')}${group.count > group.logicalNumbers.length ? ` et ${group.count - group.logicalNumbers.length} autre(s)` : ''}`; list.append(item); } result.append(list); }
+          if (key.duplicateGroups > key.groups.length) { const more = document.createElement('p'); more.textContent = 'Seuls les 50 premiers groupes sont affichés.'; result.append(more); }
+        } else { keySummary.textContent = key.status === 'primary_key_unmapped' ? 'Clé primaire non contrôlée : elle n’est pas mappée.' : 'Clé non contrôlée : seule une clé primaire simple integer ou bigint non différée est prise en charge.'; result.append(keySummary); }
+        const limits = document.createElement('p'); limits.className = 'hint'; limits.textContent = 'Contrôle sans écriture : faisabilité de conversion des entiers, sans espace ni conversion implicite. Contraintes, conflits en cible et éligibilité à la migration restent à vérifier.'; result.append(limits);
       } catch (error) { result.textContent = error.message; }
     });
     document.getElementById('check-mapping').addEventListener('click', async () => {

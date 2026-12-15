@@ -19,6 +19,24 @@ API = ROOT / "apps" / "api" / "Synapsia.Api" / "Synapsia.Api.csproj"
 
 
 class CsvInspectionTests(unittest.TestCase):
+    def test_primary_key_duplicates_use_numeric_equality_across_full_file(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = b'id,amount\n1,7\n' + b'9,4\n' * 20 + b'+01,bad\n,5\n-0,1\n0,2\n'
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ',', 'headers': ['id', 'amount'],
+                      'columns': [{'index': 0, 'name': 'client_id', 'type': 'bigint'}, {'index': 1, 'name': 'amount', 'type': 'integer'}],
+                      'keyStatus': 'checked', 'keyIndex': 0}
+            result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+            actual = json.loads(result.stdout)
+            self.assertEqual(actual['keyCheck']['duplicateGroups'], 3)
+            self.assertEqual(actual['keyCheck']['duplicateRows'], 24)
+            self.assertEqual(actual['keyCheck']['invalidKeyRows'], 1)
+            self.assertEqual(actual['keyCheck']['groups'][0]['logicalNumbers'], [1, 22])
+            self.assertEqual(actual['keyCheck']['groups'][2]['logicalNumbers'], [24, 25])
+            self.assertEqual(actual['invalidRows'], 2)
+
     def test_value_check_integer_bounds_and_captured_source(self):
         script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
         with tempfile.TemporaryDirectory() as temp:

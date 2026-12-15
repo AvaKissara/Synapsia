@@ -25,12 +25,17 @@ def check(path, config):
     errors = []
     invalid_rows = 0
     count = 0
+    key_status = config.get('keyStatus', 'unsupported_primary_key')
+    key_index = config.get('keyIndex', -1)
+    keys = {}
+    invalid_keys = 0
     for row in reader:
         count += 1
         if count > MAX_RECORDS or len(row) != len(headers):
             return {'ok': False, 'error': 'source_invalid'}
         check_values(row)
         reasons = []
+        key_value = None
         for column in config['columns']:
             value = row[column['index']]
             if column['type'] not in ('integer', 'bigint'):
@@ -46,11 +51,25 @@ def check(path, config):
             limit = 31 if column['type'] == 'integer' else 63
             if number < -(1 << limit) or number >= (1 << limit):
                 reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': 'integer_range'})
+                continue
+            if key_status == 'checked' and column['index'] == key_index:
+                key_value = number
+        if key_status == 'checked':
+            if key_value is None:
+                invalid_keys += 1
+            else:
+                keys.setdefault(key_value, []).append(count)
         if reasons:
             invalid_rows += 1
             if len(errors) < 50:
                 errors.append({'logicalNumber': count, 'reasons': reasons})
-    return {'ok': True, 'recordCount': count, 'invalidRows': invalid_rows, 'errors': errors}
+    key_check = {'status': key_status}
+    if key_status == 'checked':
+        duplicates = [numbers for numbers in keys.values() if len(numbers) > 1]
+        key_check.update({'invalidKeyRows': invalid_keys, 'duplicateGroups': len(duplicates),
+                          'duplicateRows': sum(len(numbers) for numbers in duplicates),
+                          'groups': [{'logicalNumbers': numbers[:50], 'count': len(numbers)} for numbers in duplicates[:50]]})
+    return {'ok': True, 'recordCount': count, 'invalidRows': invalid_rows, 'errors': errors, 'keyCheck': key_check}
 
 
 def main():

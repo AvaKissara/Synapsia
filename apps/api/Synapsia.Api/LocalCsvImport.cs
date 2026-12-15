@@ -156,12 +156,14 @@ public static class LocalCsvImport
                 if (info is null || info.Id != request.SourceId) return Results.Conflict(new { error = "source_integrity_failed" });
                 var headers = info.Inspection.GetProperty("headers").EnumerateArray().Select(e => e.GetString() ?? "").ToArray();
                 if (headers.Length != request.Columns.Length) return Results.BadRequest(new { error = "invalid_mapping" });
-                var target = new Dictionary<string, (string Type, bool Generated)>(StringComparer.Ordinal);
+                var target = new Dictionary<string, (string Type, bool Generated, bool SinglePrimaryKey)>(StringComparer.Ordinal);
                 await using (var connection = new NpgsqlConnection(connectionString))
                 {
                     await connection.OpenAsync(http.RequestAborted);
                     const string query = """
-                        SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attgenerated <> '' OR a.attidentity <> ''
+                        SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attgenerated <> '' OR a.attidentity <> '',
+                               EXISTS (SELECT 1 FROM pg_catalog.pg_constraint p WHERE p.conrelid = c.oid AND p.contype = 'p'
+                                       AND NOT p.condeferrable AND pg_catalog.cardinality(p.conkey) = 1 AND p.conkey[1] = a.attnum)
                         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
                         WHERE n.nspname = @schema AND c.relname = @table AND c.relkind = 'r'
@@ -171,7 +173,7 @@ public static class LocalCsvImport
                     await using var command = new NpgsqlCommand(query, connection) { CommandTimeout = 10 };
                     command.Parameters.AddWithValue("schema", request.Schema); command.Parameters.AddWithValue("table", request.Table);
                     await using var reader = await command.ExecuteReaderAsync(http.RequestAborted);
-                    while (await reader.ReadAsync(http.RequestAborted)) target[reader.GetString(0)] = (reader.GetString(1), reader.GetBoolean(2));
+                    while (await reader.ReadAsync(http.RequestAborted)) target[reader.GetString(0)] = (reader.GetString(1), reader.GetBoolean(2), reader.GetBoolean(3));
                 }
                 var mappings = new List<object>();
                 for (var index = 0; index < request.Columns.Length; index++)
@@ -181,6 +183,9 @@ public static class LocalCsvImport
                         return Results.UnprocessableEntity(new { error = "mapping_type_unavailable" });
                     mappings.Add(new { index, name, type = column.Type });
                 }
+                var primary = target.Where(pair => pair.Value.SinglePrimaryKey && pair.Value.Type is ("integer" or "bigint")).Select(pair => pair.Key).SingleOrDefault();
+                var keyIndex = primary is null ? -1 : Array.IndexOf(request.Columns, primary);
+                var keyStatus = primary is null ? "unsupported_primary_key" : keyIndex < 0 ? "primary_key_unmapped" : "checked";
                 var script = Path.Combine(Path.GetDirectoryName(inspector)!, "csv_value_check.py");
                 if (!File.Exists(script)) return Results.Json(new { error = "csv_inspector_unavailable" }, statusCode: 503);
                 using var process = new Process { StartInfo = new ProcessStartInfo(python) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 } };
@@ -190,7 +195,7 @@ public static class LocalCsvImport
                 {
                     var output = process.StandardOutput.ReadToEndAsync(http.RequestAborted);
                     var stderr = process.StandardError.ReadToEndAsync(http.RequestAborted);
-                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings }, JsonOptions, http.RequestAborted);
+                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings, keyStatus, keyIndex }, JsonOptions, http.RequestAborted);
                     process.StandardInput.Close();
                     await process.WaitForExitAsync(http.RequestAborted);
                     var text = await output; await stderr;
