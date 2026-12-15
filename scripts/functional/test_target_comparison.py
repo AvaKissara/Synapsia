@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Exercise the local API against an isolated, disposable PostgreSQL container."""
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+API = ROOT / 'apps/api/Synapsia.Api/Synapsia.Api.csproj'
+
+
+def command(*args):
+    return subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
+
+
+def request(base, method, path, body=None, headers=None):
+    req = urllib.request.Request(base + path, data=body, method=method, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read())
+
+
+def main():
+    container = None
+    process = None
+    password = uuid.uuid4().hex
+    try:
+        container = command('docker', 'run', '-d', '--rm', '-p', '127.0.0.1::5432',
+                            '-e', f'POSTGRES_PASSWORD={password}', 'postgres:18.4')
+        for _ in range(90):
+            ready = subprocess.run(['docker', 'exec', container, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres'],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if ready.returncode == 0:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError('PostgreSQL temporaire non disponible')
+        sql = """
+            CREATE TABLE public.compare_fixture (id bigint PRIMARY KEY, name text NOT NULL);
+            INSERT INTO public.compare_fixture VALUES (1, 'Alice'), (2, 'Autre');
+            CREATE ROLE compare_reader LOGIN PASSWORD 'synthetic_reader';
+            GRANT USAGE ON SCHEMA public TO compare_reader;
+            GRANT SELECT ON public.compare_fixture TO compare_reader;
+        """
+        command('docker', 'exec', '-i', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c', sql)
+        port = command('docker', 'inspect', '--format', '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}', container)
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            api_port = sock.getsockname()[1]
+        base = f'http://127.0.0.1:{api_port}'
+        with tempfile.TemporaryDirectory() as temp:
+            environment = os.environ.copy()
+            environment['CsvImport__StoragePath'] = temp
+            environment['CsvImport__Python'] = sys.executable
+            environment['LocalTarget__ConnectionString'] = f'Host=127.0.0.1;Port={port};Database=postgres;Username=compare_reader;Password=synthetic_reader;Pooling=false'
+            process = subprocess.Popen(['dotnet', 'run', '--no-build', '--project', str(API), '--urls', base], cwd=ROOT, env=environment,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(150):
+                if process.poll() is not None:
+                    raise RuntimeError('L’API de test s’est arrêtée au démarrage')
+                try:
+                    with urllib.request.urlopen(base + '/health/live', timeout=1):
+                        break
+                except (OSError, urllib.error.URLError):
+                    time.sleep(.1)
+            else:
+                raise RuntimeError('L’API de test ne répond pas')
+            boundary = 'synapsia-fixture-boundary'
+            csv = b'id,name\n1,Alice\n2,Bob\n3,Charlie\n4,Duplicate\n04,Again\nbad,Invalid\n'
+            body = (f'--{boundary}\r\nContent-Disposition: form-data; name="delimiter"\r\n\r\n,\r\n'
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="test.csv"\r\n'
+                    'Content-Type: text/csv\r\n\r\n').encode() + csv + f'\r\n--{boundary}--\r\n'.encode()
+            status, source = request(base, 'POST', '/api/local/sources', body, {'Content-Type': 'multipart/form-data; boundary=' + boundary})
+            if status != 201:
+                raise RuntimeError(f'Import refusé : HTTP {status}, {source}')
+            payload = json.dumps({'sourceId': source['id'], 'schema': 'public', 'table': 'compare_fixture',
+                                  'columns': ['id', 'name'], 'compareTarget': True}).encode()
+            status, response = request(base, 'POST', '/api/local/target/check-values', payload, {'Content-Type': 'application/json'})
+            if status != 200:
+                raise RuntimeError(f'Comparaison refusée : HTTP {status}, {response}')
+            result = response['comparison']
+            expected = {'examined': 3, 'excluded': 3, 'absent': 1, 'conforming': 1, 'conflicting': 1}
+            if any(result.get(key) != value for key, value in expected.items()):
+                raise RuntimeError(f'Compteurs inattendus : {result}')
+            examples = result['examples']
+            if examples != [{'logicalNumber': 1, 'status': 'conforming'}, {'logicalNumber': 2, 'status': 'conflicting'},
+                            {'logicalNumber': 3, 'status': 'absent'}]:
+                raise RuntimeError(f'Classements inattendus : {examples}')
+            print('OK Une ligne conforme, une divergente et une absente')
+            print('OK Deux lignes à clé dupliquée et une clé invalide exclues')
+            if 'Alice' in json.dumps(response) or 'Bob' in json.dumps(response):
+                raise RuntimeError('La réponse contient des valeurs brutes')
+            print('OK Aucune valeur brute dans la réponse')
+            final = command('docker', 'exec', container, 'psql', '-X', '-A', '-t', '-U', 'postgres', '-c',
+                            "SELECT string_agg(id::text || ':' || name, ',' ORDER BY id) FROM public.compare_fixture")
+            if final != '1:Alice,2:Autre':
+                raise RuntimeError('La cible de test a changé')
+            print('OK La cible synthétique reste inchangée')
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            process = None
+        print('Comparaison locale expérimentale ; aucune qualification de migration.')
+    finally:
+        if process and process.poll() is None:
+            process.kill()
+            process.wait()
+        if container:
+            subprocess.run(['docker', 'stop', container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, RuntimeError, subprocess.CalledProcessError, ValueError, KeyError) as error:
+        print(f'ÉCHEC / NON CONCLUANT : {type(error).__name__} : {error}', file=sys.stderr)
+        sys.exit(1)

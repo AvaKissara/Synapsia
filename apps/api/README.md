@@ -29,6 +29,15 @@ Le bouton **Vérifier les valeurs et la clé** lit toute la source après contr�
 
 **Comparer à la cible** relit la source et compare les lignes aux clés valides et non dupliquées avec les valeurs mappées visibles par le compte configuré, dans une transaction PostgreSQL en lecture seule. Les lignes aux valeurs entières invalides sont exclues. Pour les types `text`, `integer` et `bigint`, le résultat distingue les lignes absentes de celles qui sont présentes et conformes ou divergentes. Il dépend des droits et des éventuelles politiques de visibilité du compte, reflète un instant donné et ne valide pas les contraintes ou les conditions nécessaires à une migration. Aucun résultat n'est conservé comme simulation ni approbation.
 
+Pour tester les trois résultats avec une cible jetable indépendante des services Compose :
+
+```bash
+dotnet build apps/api/Synapsia.Api/Synapsia.Api.csproj
+python3 scripts/functional/test_target_comparison.py
+```
+
+Le test démarre un conteneur PostgreSQL temporaire et une API dédiée, crée des lignes synthétiques, vérifie les classements et les exclusions, puis contrôle que la cible est inchangée. Il arrête ses processus et son conteneur à la fin normale ; une interruption brutale peut nécessiter un nettoyage manuel. Docker et l'image `postgres:18.4` sont requis.
+
 Pour choisir un interpréteur ou un stockage distinct, fournir `CsvImport__Python` et `CsvImport__StoragePath` via l'environnement. `CsvImport__Inspector` permet de définir le chemin absolu du script d'inspection si l'API est lancée depuis un autre répertoire. Les fichiers de la version sont nécessaires pour la retrouver ; ne pas effacer `.local/sources/` si elle doit être conservée.
 
 Vérification locale après compilation :
