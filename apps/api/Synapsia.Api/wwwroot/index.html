@@ -52,12 +52,49 @@
         </div>
       </section>
     </div>
+    <section id="mapping-section" class="card" style="margin-top:20px" hidden aria-labelledby="mapping-title">
+      <h2 id="mapping-title">Préparer le mapping</h2>
+      <p class="hint">Indiquez les colonnes de la table cible correspondant aux colonnes du fichier. Ce brouillon est conservé dans ce navigateur pour cette version du fichier ; la table et ses colonnes ne sont pas encore vérifiées dans PostgreSQL.</p>
+      <form id="mapping-form">
+        <label for="target-table">Table cible (schéma et nom)</label>
+        <input id="target-table" type="text" maxlength="255" placeholder="ex. public.clients" style="width:100%;padding:11px;border:1px solid #c5d5d3;border-radius:8px" required>
+        <div class="table-wrap" style="margin-top:18px"><table><thead><tr><th scope="col">Colonne source</th><th scope="col">Colonne cible</th></tr></thead><tbody id="mapping-rows"></tbody></table></div>
+        <p class="hint">Laissez vide pour ne pas mapper une colonne source. Chaque colonne cible doit être renseignée au plus une fois.</p>
+        <button type="submit">Enregistrer le brouillon</button>
+        <p id="mapping-status" class="status" role="status" aria-live="polite"></p>
+      </form>
+    </section>
     <p class="footnote">Première étape locale sur données synthétiques. La simulation et la migration ne sont pas encore disponibles.</p>
   </main>
   <script>
     const form = document.getElementById('import-form'), status = document.getElementById('status'), submit = document.getElementById('submit');
+    let activeSource = null;
+    const mappingForm = document.getElementById('mapping-form'), mappingRows = document.getElementById('mapping-rows'), mappingStatus = document.getElementById('mapping-status');
+    function showMapping(info) {
+      activeSource = info; mappingRows.replaceChildren(); mappingStatus.textContent = ''; mappingStatus.className = 'status';
+      let saved = null;
+      try { saved = JSON.parse(localStorage.getItem('synapsia.mapping.v1.' + info.id)); } catch (_) { /* Browser storage is optional. */ }
+      document.getElementById('target-table').value = typeof saved?.table === 'string' ? saved.table : '';
+      info.inspection.headers.forEach((name, index) => {
+        const row = document.createElement('tr'), source = document.createElement('th'), target = document.createElement('td'), input = document.createElement('input');
+        source.scope = 'row'; source.textContent = name; input.type = 'text'; input.maxLength = 255; input.setAttribute('aria-label', 'Colonne cible pour ' + name); input.style.width = '100%';
+        input.value = typeof saved?.columns?.[index] === 'string' ? saved.columns[index] : ''; target.append(input); row.append(source, target); mappingRows.append(row);
+      });
+      document.getElementById('mapping-section').hidden = false;
+      if (saved) mappingStatus.textContent = 'Brouillon retrouvé dans ce navigateur.';
+    }
+    mappingForm.addEventListener('submit', event => {
+      event.preventDefault(); if (!activeSource) return;
+      const table = document.getElementById('target-table').value.trim(), columns = Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim());
+      const chosen = columns.filter(Boolean); mappingStatus.className = 'status error';
+      if (!table || !chosen.length) { mappingStatus.textContent = 'Renseignez la table cible et au moins une colonne cible.'; return; }
+      if (new Set(chosen).size !== chosen.length) { mappingStatus.textContent = 'Une colonne cible ne peut être utilisée qu’une fois.'; return; }
+      try { localStorage.setItem('synapsia.mapping.v1.' + activeSource.id, JSON.stringify({ table, columns })); mappingStatus.className = 'status'; mappingStatus.textContent = 'Brouillon enregistré dans ce navigateur. Cible PostgreSQL non vérifiée.'; }
+      catch (_) { mappingStatus.textContent = 'Impossible d’enregistrer le brouillon dans ce navigateur.'; }
+    });
     const errors = { missing_header: 'Le fichier est vide ou ne contient pas d’en-tête.', invalid_header: 'Les noms de colonnes doivent être présents et uniques (50 colonnes maximum).', invalid_utf8: 'Le fichier doit être encodé en UTF-8.', invalid_width: 'Une ligne ne comporte pas le même nombre de champs que l’en-tête.', empty_physical_line: 'Une ligne vide a été détectée.', invalid_csv: 'La structure CSV est incorrecte.', invalid_line_ending: 'Une fin de ligne n’est pas prise en charge.', input_value_too_large: 'Un champ ou un nom de colonne dépasse 16 Kio.', too_many_records: 'Le fichier dépasse 100 000 enregistrements.', file_too_large: 'Le fichier dépasse 50 Mio.', csv_inspector_unavailable: 'Le lecteur CSV est indisponible. Vérifiez Python et la configuration locale.', source_integrity_failed: 'Le fichier enregistré a été modifié. Importez une nouvelle version.' };
     function show(info) {
+      showMapping(info);
       document.getElementById('empty').hidden = true; document.getElementById('result').hidden = false;
       document.getElementById('records').textContent = info.inspection.recordCount.toLocaleString('fr-FR');
       document.getElementById('columns').textContent = info.inspection.headers.length; document.getElementById('separator').textContent = info.delimiter === ';' ? 'Point-virgule' : 'Virgule';
