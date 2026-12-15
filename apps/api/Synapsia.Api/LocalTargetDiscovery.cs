@@ -5,7 +5,7 @@ namespace Synapsia.Api;
 // Metadata discovery for the explicitly configured local synthetic target.
 public static class LocalTargetDiscovery
 {
-    private sealed record Column(string Name, string Type, bool Nullable, bool Generated);
+    private sealed record Column(string Name, string Type, bool Nullable, bool Generated, bool HasDefault);
     private sealed record Table(string Schema, string Name, List<Column> Columns);
 
     public static void Map(WebApplication app)
@@ -26,7 +26,7 @@ public static class LocalTargetDiscovery
                 const string sql = """
                     SELECT n.nspname, c.relname, a.attname,
                            pg_catalog.format_type(a.atttypid, a.atttypmod),
-                           NOT a.attnotnull, a.attgenerated <> '' OR a.attidentity <> ''
+                           NOT a.attnotnull, a.attgenerated <> '' OR a.attidentity <> '', a.atthasdef
                     FROM pg_catalog.pg_class c
                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                     JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
@@ -48,7 +48,7 @@ public static class LocalTargetDiscovery
                     var schema = reader.GetString(0); var name = reader.GetString(1);
                     if (tables.Count == 0 || tables[^1].Schema != schema || tables[^1].Name != name)
                         tables.Add(new Table(schema, name, []));
-                    tables[^1].Columns.Add(new Column(reader.GetString(2), reader.GetString(3), reader.GetBoolean(4), reader.GetBoolean(5)));
+                    tables[^1].Columns.Add(new Column(reader.GetString(2), reader.GetString(3), reader.GetBoolean(4), reader.GetBoolean(5), reader.GetBoolean(6)));
                 }
                 return Results.Ok(new { tables });
             }
