@@ -204,6 +204,11 @@ def main():
             if status != 200 or restored != report:
                 raise RuntimeError('Le rapport ne survit pas au redémarrage')
             print('OK Rapport et configuration retrouvés après redémarrage')
+            status, listing = request(base, 'GET', '/api/local/reports')
+            summaries = [item for item in listing['reports'] if item['id'] == report['id']]
+            if status != 200 or len(summaries) != 1 or summaries[0]['sourceId'] != source['id'] or summaries[0]['table'] != 'compare_fixture' or summaries[0]['rejectThreshold'] != 4:
+                raise RuntimeError('Le rapport enregistré est absent ou incorrect dans la liste')
+            print('OK Rapport retrouvé dans la liste après redémarrage')
             source_path = Path(temp) / source['id'].replace('-', '') / 'source.csv'
             source_path.write_bytes(csv.replace(b'Alice', b'ALICE'))
             status, _ = request(base, 'GET', '/api/local/sources/' + source['id'])

@@ -231,6 +231,31 @@ class LocalImportTests(unittest.TestCase):
         status, _ = self.request('GET', path, headers={'Origin': 'https://example.com'})
         self.assertEqual(status, 403)
 
+    def test_report_listing_order_incomplete_and_local_origin(self):
+        reports = Path(self.temp.name) / 'reports'
+        reports.mkdir(exist_ok=True)
+        ids = ['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb']
+        for index, report_id in enumerate(ids):
+            directory = reports / report_id.replace('-', '')
+            directory.mkdir()
+            report = {'id': report_id, 'generatedAtUtc': f'2026-01-0{index + 1}T12:00:00Z', 'status': 'partial',
+                      'source': {'id': '11111111-1111-1111-1111-111111111111'}, 'target': {'schema': 'public', 'table': 'clients'},
+                      'findings': {'blocking': []}, 'rejectionThreshold': {'limit': 1, 'detectedDistinct': 0}, 'privateValue': 'not-for-list'}
+            (directory / 'report.json').write_text(json.dumps(report), encoding='utf-8')
+        broken = reports / 'cccccccccccccccccccccccccccccccc'
+        broken.mkdir()
+        (broken / 'report.json').write_text('{', encoding='utf-8')
+        (reports / 'dddddddddddddddddddddddddddddddd.pending').mkdir()
+        status, body = self.request('GET', '/api/local/reports')
+        self.assertEqual(status, 200)
+        listing = json.loads(body)
+        self.assertEqual([item['id'] for item in listing['reports']], list(reversed(ids)))
+        self.assertEqual(listing['unreadable'], 1)
+        self.assertFalse(listing['truncated'])
+        self.assertNotIn(b'not-for-list', body)
+        status, _ = self.request('GET', '/api/local/reports', headers={'Origin': 'https://example.com'})
+        self.assertEqual(status, 403)
+
 
 if __name__ == "__main__":
     unittest.main()

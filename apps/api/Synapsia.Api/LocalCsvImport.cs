@@ -20,6 +20,7 @@ public static class LocalCsvImport
         List<string> MissingRequiredColumns, List<string> DefaultsToReview, List<string> GeneratedToReview, List<string> MappedColumnsWithoutInsert);
     private sealed record TargetComparison(int Examined, int Excluded, int Absent, int Conforming, int Conflicting, List<object> Examples, TargetChecks TargetChecks);
     private sealed record ReportFinding(string Code, string Message);
+    private sealed record ReportSummary(Guid Id, DateTimeOffset GeneratedAtUtc, Guid SourceId, string Schema, string Table, int BlockingCount, int RejectThreshold, int RejectedDistinct);
     private sealed class InspectorUnavailableException(string reason) : Exception(reason);
 
     public static void Map(WebApplication app)
@@ -135,6 +136,45 @@ public static class LocalCsvImport
             {
                 app.Logger.LogWarning("CSV source unavailable: {ErrorType}", error.GetType().Name);
                 return Results.Conflict(new { error = "source_unavailable" });
+            }
+        });
+
+        app.MapGet("/api/local/reports", async (HttpContext http) =>
+        {
+            if (!IsLocal(http)) return Results.StatusCode(403);
+            var reportsRoot = Path.Combine(root, "reports");
+            if (!Directory.Exists(reportsRoot)) return Results.Ok(new { reports = Array.Empty<ReportSummary>(), unreadable = 0, truncated = false });
+            var reports = new List<ReportSummary>(); var unreadable = 0; var scanned = 0; var truncated = false;
+            try
+            {
+                foreach (var directory in Directory.EnumerateDirectories(reportsRoot))
+                {
+                    if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out var id)) continue;
+                    if (++scanned > 1000) { truncated = true; break; }
+                    try
+                    {
+                        await using var file = new FileStream(Path.Combine(directory, "report.json"), FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.Asynchronous);
+                        using var document = await JsonDocument.ParseAsync(file, cancellationToken: http.RequestAborted);
+                        var report = document.RootElement;
+                        if (report.GetProperty("id").GetGuid() != id || report.GetProperty("status").GetString() != "partial") throw new JsonException("Invalid report identity");
+                        var source = report.GetProperty("source"); var target = report.GetProperty("target"); var threshold = report.GetProperty("rejectionThreshold");
+                        var schema = target.GetProperty("schema").GetString(); var table = target.GetProperty("table").GetString();
+                        if (schema is null || table is null) throw new JsonException("Missing target");
+                        reports.Add(new ReportSummary(id, report.GetProperty("generatedAtUtc").GetDateTimeOffset(), source.GetProperty("id").GetGuid(), schema, table,
+                            report.GetProperty("findings").GetProperty("blocking").GetArrayLength(), threshold.GetProperty("limit").GetInt32(), threshold.GetProperty("detectedDistinct").GetInt32()));
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
+                    {
+                        unreadable++;
+                    }
+                }
+                if (reports.Count > 200) truncated = true;
+                return Results.Ok(new { reports = reports.OrderByDescending(item => item.GeneratedAtUtc).ThenBy(item => item.Id).Take(200).ToArray(), unreadable, truncated });
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                app.Logger.LogWarning("Local reports unavailable: {ErrorType}", error.GetType().Name);
+                return Results.Json(new { error = "reports_unavailable" }, statusCode: 503);
             }
         });
 

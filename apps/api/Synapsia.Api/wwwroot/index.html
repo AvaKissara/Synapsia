@@ -27,6 +27,13 @@
     <div class="eyebrow">Préparation · 01</div>
     <h1>Importer un fichier CSV</h1>
     <p class="lead">Ajoutez un fichier synthétique pour vérifier sa structure et découvrir ses premières lignes. Chaque import crée une version distincte.</p>
+    <section class="card" style="margin-bottom:20px" aria-labelledby="reports-title">
+      <h2 id="reports-title">Rapports enregistrés</h2>
+      <p class="hint">Retrouvez vos rapports de simulation partielle et leur configuration. Les résultats décrivent la cible au moment du contrôle.</p>
+      <button id="refresh-reports" type="button">Actualiser la liste</button>
+      <p id="reports-status" class="status" role="status" aria-live="polite"></p>
+      <div id="reports-list"></div>
+    </section>
     <div class="layout">
       <section class="card" aria-labelledby="import-title">
         <h2 id="import-title">Fichier source</h2>
@@ -88,7 +95,7 @@
   </main>
   <script>
     const form = document.getElementById('import-form'), status = document.getElementById('status'), submit = document.getElementById('submit');
-    let activeSource = null, currentReport = null;
+    let activeSource = null, currentReport = null, navigationVersion = 0, reportsVersion = 0;
     function clearReport() { currentReport = null; document.getElementById('report-section').hidden = true; document.getElementById('report-content').replaceChildren(); }
     function showReport(report) {
       currentReport = report;
@@ -219,7 +226,7 @@
         if (!response.ok) throw new Error(data.error === 'mapping_type_unavailable' ? 'Ce contrôle accepte uniquement les colonnes cibles text, integer et bigint existantes et non générées.' : data.error === 'source_integrity_failed' ? 'La source a été modifiée : importez une nouvelle version.' : data.error === 'invalid_mapping' ? 'Vérifiez les colonnes mappées et leurs doublons.' : data.error === 'invalid_reject_threshold' ? 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.' : data.error === 'primary_key_unmapped' ? 'La clé primaire doit être mappée avant comparaison.' : data.error === 'unsupported_primary_key' ? 'La comparaison nécessite une clé primaire simple integer ou bigint non différée.' : 'La vérification est indisponible.');
         if (!activeSource || activeSource.id !== sourceId || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), createReport ? document.getElementById('reject-threshold').valueAsNumber : null]) !== snapshot) { result.textContent = 'Le mapping ou le seuil a changé ; relancez la vérification.'; return; }
         result.replaceChildren();
-        if (createReport) { showReport(data.report); location.hash = 'rapport-' + data.report.id; result.textContent = 'Rapport partiel enregistré et affiché ci-dessous.'; return; }
+        if (createReport) { showReport(data.report); history.replaceState(null, '', '#rapport-' + data.report.id); loadReports(); result.textContent = 'Rapport partiel enregistré et affiché ci-dessous.'; return; }
         if (compareTarget) {
           const c = data.comparison, summary = document.createElement('p'); summary.textContent = `${c.examined} ligne(s) comparée(s) : ${c.absent} absente(s), ${c.conforming} conforme(s), ${c.conflicting} divergente(s). ${c.excluded} ligne(s) exclue(s) pour valeur invalide ou clé dupliquée.`; result.append(summary);
           if (c.examples.length) { const list = document.createElement('ul'), labels = { absent: 'absente', conforming: 'présente et conforme', conflicting: 'présente et divergente' }; for (const example of c.examples) { const item = document.createElement('li'); item.textContent = `Ligne ${example.logicalNumber} : ${labels[example.status]}`; list.append(item); } result.append(list); }
@@ -281,25 +288,54 @@
       }
     }
     async function readResponse(response) { const value = await response.json().catch(() => ({})); if (!response.ok) throw new Error(errors[value.error] || (response.status === 413 ? 'Le fichier dépasse 50 Mio.' : 'Une erreur empêche le traitement du fichier.')); return value; }
-    form.addEventListener('submit', async event => { event.preventDefault(); submit.disabled = true; status.className = 'status'; status.textContent = 'Vérification du fichier…';
-      try { const info = await readResponse(await fetch('/api/local/sources', { method: 'POST', body: new FormData(form) })); show(info); location.hash = info.id; status.textContent = 'Fichier importé.'; }
-      catch (error) { status.className = 'status error'; status.textContent = error.message; } finally { submit.disabled = false; }
+    form.addEventListener('submit', async event => { event.preventDefault(); const version = ++navigationVersion; submit.disabled = true; status.className = 'status'; status.textContent = 'Vérification du fichier…';
+      try { const info = await readResponse(await fetch('/api/local/sources', { method: 'POST', body: new FormData(form) })); if (version !== navigationVersion) return; show(info); history.replaceState(null, '', '#' + info.id); status.textContent = 'Fichier importé.'; }
+      catch (error) { if (version === navigationVersion) { status.className = 'status error'; status.textContent = error.message; } } finally { submit.disabled = false; }
     });
-    if (/^#rapport-[0-9a-f-]{36}$/i.test(location.hash)) {
-      status.textContent = 'Recherche du rapport enregistré…';
-      fetch('/api/local/reports/' + location.hash.slice(9)).then(readResponse).then(async report => {
-        showReport(report);
+    async function loadReports() {
+      const version = ++reportsVersion;
+      const state = document.getElementById('reports-status'), list = document.getElementById('reports-list');
+      state.className = 'status'; state.textContent = 'Chargement des rapports…'; list.replaceChildren();
+      try {
+        const data = await readResponse(await fetch('/api/local/reports')); if (version !== reportsVersion) return;
+        if (!data.reports.length) state.textContent = 'Aucun rapport lisible enregistré.';
+        else {
+          state.textContent = `${data.reports.length} rapport(s) affiché(s), du plus récent au plus ancien.`;
+          const wrap = document.createElement('div'); wrap.className = 'table-wrap'; const table = document.createElement('table'), head = document.createElement('thead'), heading = document.createElement('tr');
+          for (const label of ['Date', 'Cible', 'Source', 'Rejets / seuil', 'Points bloquants', '']) { const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = label; heading.append(cell); } head.append(heading); table.append(head);
+          const body = document.createElement('tbody'); for (const report of data.reports) { const row = document.createElement('tr'); for (const value of [new Date(report.generatedAtUtc).toLocaleString('fr-FR'), report.schema + '.' + report.table, report.sourceId, `${report.rejectedDistinct} / ${report.rejectThreshold}`, report.blockingCount]) { const cell = document.createElement('td'); cell.textContent = value; row.append(cell); } const cell = document.createElement('td'), link = document.createElement('a'); link.href = '#rapport-' + report.id; link.textContent = 'Ouvrir'; link.setAttribute('aria-label', 'Ouvrir le rapport ' + report.id); link.addEventListener('click', () => { if (location.hash === link.hash) navigateHash(); }); cell.append(link); row.append(cell); body.append(row); } table.append(body); wrap.append(table); list.append(wrap);
+        }
+        if (data.unreadable) state.textContent += ` ${data.unreadable} rapport(s) illisible(s) ignoré(s).`;
+        if (data.truncated) state.textContent += ' Liste limitée : tous les rapports ne sont pas affichés.';
+      } catch (_) { if (version === reportsVersion) { state.className = 'status error'; state.textContent = 'Impossible de charger les rapports enregistrés.'; } }
+    }
+    document.getElementById('refresh-reports').addEventListener('click', loadReports);
+    async function navigateHash() {
+      const version = ++navigationVersion, hash = location.hash;
+      activeSource = null; clearReport(); document.getElementById('mapping-section').hidden = true; document.getElementById('result').hidden = true; document.getElementById('empty').hidden = false; tableSelect.value = ''; columnOptions.replaceChildren(); status.className = 'status';
+      if (!/^#rapport-[0-9a-f-]{36}$/i.test(hash) && !/^#[0-9a-f-]{36}$/i.test(hash)) { status.textContent = ''; return; }
+      if (/^#rapport-/i.test(hash)) {
+        status.textContent = 'Recherche du rapport enregistré…';
         try {
-          const info = await readResponse(await fetch('/api/local/sources/' + report.source.id));
-          if (info.sha256 !== report.source.sha256 || !Array.isArray(report.configuration.columns) || report.configuration.columns.length !== info.inspection.headers.length) throw new Error('La source ne correspond plus au rapport ; la configuration ne peut pas être restaurée.');
-          show(info);
-          document.getElementById('target-table').value = report.target.schema + '.' + report.target.table;
-          Array.from(mappingRows.querySelectorAll('input')).forEach((input, index) => { input.value = report.configuration.columns[index]; });
-          document.getElementById('reject-threshold').value = report.configuration.rejectThreshold;
-          showReport(report); status.textContent = 'Rapport et configuration retrouvés. Rechargez et sélectionnez la table pour refaire les contrôles.';
-        } catch (error) { showReport(report); status.className = 'status error'; status.textContent = 'Rapport retrouvé, mais source indisponible ou différente : ' + error.message; }
-      }).catch(error => { status.className = 'status error'; status.textContent = error.message; });
-    } else if (/^#[0-9a-f-]{36}$/i.test(location.hash)) { status.textContent = 'Vérification de la version enregistrée…'; fetch('/api/local/sources/' + location.hash.slice(1)).then(readResponse).then(info => { show(info); status.textContent = 'Version retrouvée.'; }).catch(error => { status.className = 'status error'; status.textContent = error.message; }); }
+          const report = await readResponse(await fetch('/api/local/reports/' + hash.slice(9))); if (version !== navigationVersion) return;
+          showReport(report);
+          try {
+            const info = await readResponse(await fetch('/api/local/sources/' + report.source.id)); if (version !== navigationVersion) return;
+            if (info.sha256 !== report.source.sha256 || !Array.isArray(report.configuration.columns) || report.configuration.columns.length !== info.inspection.headers.length) throw new Error('La source ne correspond plus au rapport ; la configuration ne peut pas être restaurée.');
+            show(info); document.getElementById('target-table').value = report.target.schema + '.' + report.target.table;
+            Array.from(mappingRows.querySelectorAll('input')).forEach((input, index) => { input.value = report.configuration.columns[index]; });
+            document.getElementById('reject-threshold').value = report.configuration.rejectThreshold;
+            showReport(report); status.textContent = 'Rapport et configuration retrouvés. Rechargez et sélectionnez la table pour refaire les contrôles.';
+          } catch (error) { if (version !== navigationVersion) return; showReport(report); status.className = 'status error'; status.textContent = 'Rapport retrouvé, mais source indisponible ou différente : ' + error.message; }
+        } catch (error) { if (version !== navigationVersion) return; status.className = 'status error'; status.textContent = error.message; }
+      } else {
+        status.textContent = 'Vérification de la version enregistrée…';
+        try { const info = await readResponse(await fetch('/api/local/sources/' + hash.slice(1))); if (version !== navigationVersion) return; show(info); status.textContent = 'Version retrouvée.'; }
+        catch (error) { if (version !== navigationVersion) return; status.className = 'status error'; status.textContent = error.message; }
+      }
+    }
+    window.addEventListener('hashchange', navigateHash);
+    navigateHash(); loadReports();
   </script>
 </body>
 </html>
