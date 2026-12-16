@@ -15,6 +15,10 @@ public static class LocalCsvImport
     private sealed record SourceInfo(Guid Id, string Sha256, long SizeBytes, string Delimiter, JsonElement Inspection);
     private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns, bool CompareTarget = false, bool CreateReport = false);
     private sealed record ValueMapping(int Index, string Name, string Type);
+    private sealed record TargetChecks(bool CanSelect, bool CanInsert, bool RowSecurityEnabled, bool RowSecurityActive,
+        bool HasCheckConstraints, bool HasForeignKeys, bool HasAdditionalUniqueConstraints, bool HasUserTriggers, bool HasRewriteRules, bool IsPartition,
+        List<string> MissingRequiredColumns, List<string> DefaultsToReview, List<string> GeneratedToReview);
+    private sealed record TargetComparison(int Examined, int Excluded, int Absent, int Conforming, int Conflicting, List<object> Examples, TargetChecks TargetChecks);
     private sealed class InspectorUnavailableException(string reason) : Exception(reason);
 
     public static void Map(WebApplication app)
@@ -216,8 +220,8 @@ public static class LocalCsvImport
                                 target = new { schema = request.Schema, table = request.Table, primaryKey = primary },
                                 mapping = mappings.Select(m => new { source = headers[m.Index], target = m.Name, type = m.Type }).ToArray(),
                                 values = new { invalidRows = result.RootElement.GetProperty("invalidRows").GetInt32(), errors = result.RootElement.GetProperty("errors").Clone() },
-                                key = result.RootElement.GetProperty("keyCheck").Clone(), comparison,
-                                limitations = new[] { "numeric_conversion_feasibility_only", "single_integer_primary_key_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_permissions_and_schema_compatibility_not_validated", "no_approval_or_migration" }
+                                key = result.RootElement.GetProperty("keyCheck").Clone(), comparison, targetChecks = comparison.TargetChecks,
+                                limitations = new[] { "numeric_conversion_feasibility_only", "single_integer_primary_key_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "table_level_privileges_only", "no_approval_or_migration" }
                             };
                             return Results.Ok(new { report });
                         }
@@ -235,7 +239,7 @@ public static class LocalCsvImport
         });
     }
 
-    private static async Task<object> CompareTarget(string connectionString, string schema, string table, string key, List<ValueMapping> mappings, JsonElement result, CancellationToken token)
+    private static async Task<TargetComparison> CompareTarget(string connectionString, string schema, string table, string key, List<ValueMapping> mappings, JsonElement result, CancellationToken token)
     {
         var candidates = result.GetProperty("candidates").EnumerateArray().Select(e => e.Clone()).ToArray();
         var keyPosition = mappings.FindIndex(mapping => mapping.Name == key);
@@ -248,6 +252,7 @@ public static class LocalCsvImport
         await connection.OpenAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, token);
         await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction)) await readOnly.ExecuteNonQueryAsync(token);
+        var targetChecks = await InspectTarget(connection, transaction, schema, table, mappings, token);
         foreach (var batch in candidates.Chunk(500))
         {
             var found = new Dictionary<long, object?[]>();
@@ -281,7 +286,45 @@ public static class LocalCsvImport
                 if (examples.Count < 50) examples.Add(new { logicalNumber = number, status });
             }
         }
-        return new { examined = candidates.Length, excluded = result.GetProperty("recordCount").GetInt32() - candidates.Length, absent, conforming, conflicting, examples };
+        return new TargetComparison(candidates.Length, result.GetProperty("recordCount").GetInt32() - candidates.Length, absent, conforming, conflicting, examples, targetChecks);
+    }
+
+    private static async Task<TargetChecks> InspectTarget(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema, string table, List<ValueMapping> mappings, CancellationToken token)
+    {
+        const string query = """
+            SELECT pg_catalog.has_table_privilege(c.oid, 'SELECT'), pg_catalog.has_table_privilege(c.oid, 'INSERT'),
+                   c.relrowsecurity, pg_catalog.row_security_active(c.oid), c.relispartition,
+                   EXISTS (SELECT 1 FROM pg_catalog.pg_constraint x WHERE x.conrelid = c.oid AND x.contype = 'c'),
+                   EXISTS (SELECT 1 FROM pg_catalog.pg_constraint x WHERE x.conrelid = c.oid AND x.contype = 'f'),
+                   EXISTS (SELECT 1 FROM pg_catalog.pg_constraint x WHERE x.conrelid = c.oid AND x.contype = 'u'),
+                   EXISTS (SELECT 1 FROM pg_catalog.pg_trigger x WHERE x.tgrelid = c.oid AND NOT x.tgisinternal),
+                   EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite x WHERE x.ev_class = c.oid AND x.rulename <> '_RETURN'),
+                   a.attname, a.attnotnull, a.atthasdef, a.attgenerated <> '' OR a.attidentity <> ''
+            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+            WHERE n.nspname = @schema AND c.relname = @table AND c.relkind = 'r'
+              AND a.attnum > 0 AND NOT a.attisdropped
+              AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
+            ORDER BY a.attnum
+            """;
+        await using var command = new NpgsqlCommand(query, connection, transaction) { CommandTimeout = 10 };
+        command.Parameters.AddWithValue("schema", schema); command.Parameters.AddWithValue("table", table);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        bool? select = null; bool insert = false, rowSecurity = false, rowSecurityActive = false, partition = false;
+        bool checks = false, foreignKeys = false, unique = false, triggers = false, rules = false;
+        var missing = new List<string>(); var defaults = new List<string>(); var generated = new List<string>();
+        while (await reader.ReadAsync(token))
+        {
+            select = reader.GetBoolean(0); insert = reader.GetBoolean(1); rowSecurity = reader.GetBoolean(2); rowSecurityActive = reader.GetBoolean(3); partition = reader.GetBoolean(4);
+            checks = reader.GetBoolean(5); foreignKeys = reader.GetBoolean(6); unique = reader.GetBoolean(7); triggers = reader.GetBoolean(8); rules = reader.GetBoolean(9);
+            var name = reader.GetString(10); var notNull = reader.GetBoolean(11); var hasDefault = reader.GetBoolean(12); var isGenerated = reader.GetBoolean(13);
+            if (mappings.Any(mapping => string.Equals(mapping.Name, name, StringComparison.Ordinal))) continue;
+            if (isGenerated) generated.Add(name);
+            else if (hasDefault) defaults.Add(name);
+            else if (notNull) missing.Add(name);
+        }
+        if (select is null) throw new InvalidOperationException("Target metadata unavailable");
+        return new TargetChecks(select.Value, insert, rowSecurity, rowSecurityActive, checks, foreignKeys, unique, triggers, rules, partition, missing, defaults, generated);
     }
 
     private static string? FindRepositoryRoot(string start)

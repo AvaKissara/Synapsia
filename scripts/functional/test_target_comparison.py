@@ -50,6 +50,16 @@ def main():
             CREATE ROLE compare_reader LOGIN PASSWORD 'synthetic_reader';
             GRANT USAGE ON SCHEMA public TO compare_reader;
             GRANT SELECT ON public.compare_fixture TO compare_reader;
+            CREATE TABLE public.check_fixture (
+                id bigint PRIMARY KEY, name text NOT NULL, required text NOT NULL,
+                defaulted text DEFAULT 'synthetic', generated text GENERATED ALWAYS AS (name || '!') STORED,
+                positive integer CHECK (positive > 0), ref_id bigint REFERENCES public.compare_fixture(id), UNIQUE(name)
+            );
+            CREATE FUNCTION public.fixture_trigger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+            CREATE TRIGGER fixture_trigger BEFORE INSERT ON public.check_fixture FOR EACH ROW EXECUTE FUNCTION public.fixture_trigger();
+            ALTER TABLE public.check_fixture ENABLE ROW LEVEL SECURITY;
+            CREATE POLICY fixture_read ON public.check_fixture FOR SELECT USING (true);
+            GRANT SELECT ON public.check_fixture TO compare_reader;
         """
         command('docker', 'exec', '-i', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c', sql)
         port = command('docker', 'inspect', '--format', '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}', container)
@@ -115,6 +125,23 @@ def main():
             if 'Alice' in json.dumps(report) or 'Bob' in json.dumps(report):
                 raise RuntimeError('Le rapport contient des valeurs brutes')
             print('OK Rapport partiel lié à la source, au mapping et aux contrôles')
+            checks = report['targetChecks']
+            if not checks['canSelect'] or checks['canInsert'] or checks['missingRequiredColumns']:
+                raise RuntimeError('Droits ou colonnes obligatoires mal identifiés')
+            print('OK Droits de lecture et absence de droit INSERT constatés')
+            check_request = json.dumps({'sourceId': source['id'], 'schema': 'public', 'table': 'check_fixture',
+                                        'columns': ['id', 'name'], 'createReport': True}).encode()
+            status, response = request(base, 'POST', '/api/local/target/check-values', check_request, {'Content-Type': 'application/json'})
+            if status != 200:
+                raise RuntimeError(f'Contrôle de la cible refusé : HTTP {status}, {response}')
+            checks = response['report']['targetChecks']
+            flags = ['hasCheckConstraints', 'hasForeignKeys', 'hasAdditionalUniqueConstraints', 'hasUserTriggers', 'rowSecurityEnabled', 'rowSecurityActive']
+            if (not all(checks[flag] for flag in flags) or checks['canInsert']
+                    or checks['missingRequiredColumns'] != ['required'] or checks['defaultsToReview'] != ['defaulted']
+                    or checks['generatedToReview'] != ['generated']):
+                raise RuntimeError(f'Constats de la cible incorrects : {checks}')
+            print('OK Colonne obligatoire, défaut et génération à examiner')
+            print('OK Contraintes, déclencheur et sécurité des lignes signalés')
             final = command('docker', 'exec', container, 'psql', '-X', '-A', '-t', '-U', 'postgres', '-c',
                             "SELECT string_agg(id::text || ':' || name, ',' ORDER BY id) FROM public.compare_fixture")
             if final != '1:Alice,2:Autre':
