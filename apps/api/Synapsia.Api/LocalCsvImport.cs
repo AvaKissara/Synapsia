@@ -207,24 +207,10 @@ public static class LocalCsvImport
                 using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path, http.RequestAborted));
                 var report = document.RootElement;
                 if (report.GetProperty("id").GetGuid() != id) return Results.Conflict(new { error = "report_unavailable" });
-                if (!report.TryGetProperty("targetSignature", out var signature) || signature.ValueKind == JsonValueKind.Null)
-                    return Results.Ok(new { status = "not_available" });
-                if (signature.GetProperty("version").GetInt32() != 1 || signature.GetProperty("algorithm").GetString() != "sha256")
-                    return Results.Ok(new { status = "unsupported_version" });
-                var expected = signature.GetProperty("sha256").GetString();
-                if (expected is null || expected.Length != 64 || !expected.All(Uri.IsHexDigit)) return Results.Conflict(new { error = "report_unavailable" });
-                var target = report.GetProperty("target");
-                var schema = target.GetProperty("schema").GetString(); var table = target.GetProperty("table").GetString();
-                if (string.IsNullOrEmpty(schema) || string.IsNullOrEmpty(table)) return Results.Conflict(new { error = "report_unavailable" });
-                var connectionString = app.Configuration["LocalTarget:ConnectionString"];
-                if (string.IsNullOrWhiteSpace(connectionString)) return Results.Json(new { error = "target_not_configured" }, statusCode: 503);
-                await using var connection = new NpgsqlConnection(connectionString);
-                await connection.OpenAsync(http.RequestAborted);
-                await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, http.RequestAborted);
-                await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction)) await readOnly.ExecuteNonQueryAsync(http.RequestAborted);
-                var current = await TargetSchemaFingerprint.Capture(connection, transaction, schema, table, http.RequestAborted);
-                if (current is null) return Results.Ok(new { status = "target_unavailable", checkedAtUtc = DateTimeOffset.UtcNow });
-                return Results.Ok(new { status = string.Equals(expected, current.Sha256, StringComparison.OrdinalIgnoreCase) ? "unchanged" : "changed", checkedAtUtc = DateTimeOffset.UtcNow });
+                var targetStatus = await CheckTarget(report, app.Configuration["LocalTarget:ConnectionString"], http.RequestAborted);
+                if (targetStatus == "not_configured") return Results.Json(new { error = "target_not_configured" }, statusCode: 503);
+                if (targetStatus == "connection_unavailable") return Results.Json(new { error = "target_unavailable" }, statusCode: 503);
+                return Results.Ok(new { status = targetStatus, checkedAtUtc = DateTimeOffset.UtcNow });
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or KeyNotFoundException or IOException or UnauthorizedAccessException)
             {
@@ -235,6 +221,29 @@ public static class LocalCsvImport
             {
                 app.Logger.LogWarning("Target signature connection unavailable: {ErrorType}", error.GetType().Name);
                 return Results.Json(new { error = "target_unavailable" }, statusCode: 503);
+            }
+        });
+
+        app.MapPost("/api/local/reports/{id:guid}/check-preconditions", async (Guid id, HttpContext http) =>
+        {
+            if (!IsLocal(http)) return Results.StatusCode(403);
+            var path = Path.Combine(root, "reports", id.ToString("N"), "report.json");
+            try
+            {
+                if (!File.Exists(path)) return Results.NotFound(new { error = "report_not_found" });
+                using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path, http.RequestAborted));
+                var report = document.RootElement;
+                if (report.GetProperty("id").GetGuid() != id) return Results.Conflict(new { error = "report_unavailable" });
+                var sourceStatus = await CheckReportSource(root, report, http.RequestAborted);
+                var targetStatus = await CheckTarget(report, app.Configuration["LocalTarget:ConnectionString"], http.RequestAborted);
+                var refreshRequired = sourceStatus is "changed" or "missing" || targetStatus is "changed" or "not_available" or "unsupported_version";
+                var overall = refreshRequired ? "new_report_required" : sourceStatus == "intact" && targetStatus == "unchanged" ? "no_change_detected" : "inconclusive";
+                return Results.Ok(new { source = sourceStatus, target = targetStatus, overall, checkedAtUtc = DateTimeOffset.UtcNow });
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or KeyNotFoundException or IOException or UnauthorizedAccessException)
+            {
+                app.Logger.LogWarning("Report preconditions unavailable: {ErrorType}", error.GetType().Name);
+                return Results.Conflict(new { error = "report_unavailable" });
             }
         });
 
@@ -362,6 +371,61 @@ public static class LocalCsvImport
                 return Results.Json(new { error = "value_check_unavailable" }, statusCode: 503);
             }
         });
+    }
+
+    private static async Task<string> CheckTarget(JsonElement report, string? connectionString, CancellationToken token)
+    {
+        if (!report.TryGetProperty("targetSignature", out var signature) || signature.ValueKind == JsonValueKind.Null) return "not_available";
+        if (signature.GetProperty("version").GetInt32() != 1 || signature.GetProperty("algorithm").GetString() != "sha256") return "unsupported_version";
+        var expected = signature.GetProperty("sha256").GetString();
+        if (expected is null || expected.Length != 64 || !expected.All(Uri.IsHexDigit)) throw new JsonException("Invalid signature");
+        var target = report.GetProperty("target");
+        var schema = target.GetProperty("schema").GetString(); var table = target.GetProperty("table").GetString();
+        if (string.IsNullOrEmpty(schema) || string.IsNullOrEmpty(table)) throw new JsonException("Invalid target");
+        if (string.IsNullOrWhiteSpace(connectionString)) return "not_configured";
+        try
+        {
+            await using var connection = new NpgsqlConnection(connectionString);
+            await connection.OpenAsync(token);
+            await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, token);
+            await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction)) await readOnly.ExecuteNonQueryAsync(token);
+            var current = await TargetSchemaFingerprint.Capture(connection, transaction, schema, table, token);
+            if (current is null) return "target_unavailable";
+            return string.Equals(expected, current.Sha256, StringComparison.OrdinalIgnoreCase) ? "unchanged" : "changed";
+        }
+        catch (Exception error) when (error is NpgsqlException or IOException or ArgumentException or TimeoutException or InvalidOperationException)
+        {
+            return "connection_unavailable";
+        }
+    }
+
+    private static async Task<string> CheckReportSource(string root, JsonElement report, CancellationToken token)
+    {
+        var source = report.GetProperty("source");
+        var sourceId = source.GetProperty("id").GetGuid();
+        var expected = source.GetProperty("sha256").GetString();
+        var delimiter = source.GetProperty("delimiter").GetString();
+        var recordCount = source.GetProperty("recordCount").GetInt32();
+        if (sourceId == Guid.Empty || expected is null || expected.Length != 64 || !expected.All(Uri.IsHexDigit) || delimiter is not ("," or ";") || recordCount < 0)
+            throw new JsonException("Invalid source reference");
+        var directory = Path.Combine(root, sourceId.ToString("N"));
+        var path = Path.Combine(directory, "source.csv"); var metadata = Path.Combine(directory, "metadata.json");
+        try
+        {
+            var info = JsonSerializer.Deserialize<SourceInfo>(await File.ReadAllTextAsync(metadata, token), JsonOptions);
+            if (info is null || info.Id != sourceId || !string.Equals(info.Sha256, expected, StringComparison.OrdinalIgnoreCase)
+                || info.Delimiter != delimiter || info.Inspection.GetProperty("recordCount").GetInt32() != recordCount) return "changed";
+            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.Asynchronous);
+            if (stream.Length != info.SizeBytes || stream.Length > MaxFileBytes) return "changed";
+            var digest = Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, token));
+            return stream.Length == info.SizeBytes && string.Equals(digest, expected, StringComparison.OrdinalIgnoreCase) ? "intact" : "changed";
+        }
+        catch (FileNotFoundException) { return "missing"; }
+        catch (DirectoryNotFoundException) { return "missing"; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
+        {
+            return "unavailable";
+        }
     }
 
     private static async Task<TargetComparison> CompareTarget(string connectionString, string schema, string table, string key, List<ValueMapping> mappings, JsonElement result, bool captureSignature, CancellationToken token)

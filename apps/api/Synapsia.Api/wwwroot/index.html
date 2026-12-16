@@ -89,7 +89,7 @@
       <h2 id="report-title">Rapport de simulation partielle</h2>
       <p class="hint">Rapport historique conservé localement, sans écriture métier ni approbation. La cible peut avoir changé depuis sa génération.</p>
       <div id="report-content"></div>
-      <button id="check-target-signature" type="button">Vérifier la cible actuelle</button>
+      <button id="check-target-signature" type="button">Vérifier la source et la cible</button>
       <p id="target-signature-status" class="status" role="status" aria-live="polite"></p>
       <button id="download-report" type="button">Télécharger le rapport JSON</button>
     </section>
@@ -138,21 +138,17 @@
     document.getElementById('check-target-signature').addEventListener('click', async event => {
       if (!currentReport) return;
       const reportId = currentReport.id, button = event.currentTarget, message = document.getElementById('target-signature-status');
-      button.disabled = true; message.className = 'status'; message.textContent = 'Vérification de la cible…';
+      button.disabled = true; message.className = 'status'; message.textContent = 'Vérification de la source et de la cible…';
       try {
-        const response = await fetch('/api/local/reports/' + reportId + '/check-target', { method: 'POST' });
+        const response = await fetch('/api/local/reports/' + reportId + '/check-preconditions', { method: 'POST' });
         const data = await response.json();
         if (!currentReport || currentReport.id !== reportId) return;
-        if (!response.ok) throw new Error(data.error === 'target_not_configured' ? 'La connexion à la cible n’est pas configurée.' : 'La vérification de la cible est indisponible.');
-        const messages = {
-          unchanged: 'Aucun changement détecté dans le périmètre de l’empreinte partielle. Les droits, les données et les changements ultérieurs restent à vérifier.',
-          changed: 'La cible a changé dans le périmètre contrôlé. Il faut revoir la configuration et générer un nouveau rapport.',
-          target_unavailable: 'La table est introuvable ou inaccessible avec le compte configuré.',
-          not_available: 'Ce rapport ne contient pas d’empreinte de cible. Générez un nouveau rapport pour effectuer ce contrôle.',
-          unsupported_version: 'La version de l’empreinte de ce rapport ne peut pas être vérifiée.'
-        };
-        message.textContent = messages[data.status] || 'La vérification n’a pas pu être établie.';
-        if (data.status !== 'unchanged') message.className = 'status error';
+        if (!response.ok) throw new Error('Le rapport ne peut pas être vérifié.');
+        const sourceMessages = { intact: 'Source : empreinte vérifiée.', changed: 'Source : contenu ou métadonnées différents.', missing: 'Source : fichier ou métadonnées introuvables.', unavailable: 'Source : lecture impossible.' };
+        const targetMessages = { unchanged: 'Cible : aucun changement détecté dans le périmètre de l’empreinte partielle.', changed: 'Cible : changement détecté dans le périmètre contrôlé.', target_unavailable: 'Cible : table introuvable ou inaccessible.', not_available: 'Cible : ce rapport ancien ne contient pas d’empreinte.', unsupported_version: 'Cible : version de l’empreinte non prise en charge.', not_configured: 'Cible : connexion non configurée.', connection_unavailable: 'Cible : connexion ou vérification indisponible.' };
+        const conclusions = { no_change_detected: 'Aucun changement détecté sur ces contrôles partiels. Ce résultat n’autorise pas une migration et ne vérifie ni les données cibles actuelles ni tous les droits.', new_report_required: 'Une nouvelle simulation est nécessaire après rétablissement des préconditions ; si la source a changé, importez une nouvelle version.', inconclusive: 'Résultat non établi : rétablissez l’accès puis relancez la vérification.' };
+        message.textContent = `${sourceMessages[data.source] || 'Source : résultat inconnu.'} ${targetMessages[data.target] || 'Cible : résultat inconnu.'} ${conclusions[data.overall] || 'Résultat non établi.'}`;
+        if (data.overall !== 'no_change_detected') message.className = 'status error';
       } catch (error) { if (currentReport && currentReport.id === reportId) { message.className = 'status error'; message.textContent = error.message; } }
       finally { button.disabled = false; }
     });

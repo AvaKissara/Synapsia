@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -257,6 +258,36 @@ class LocalImportTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)['status'], 'not_available')
         status, _ = self.request('POST', '/api/local/reports/' + ids[0] + '/check-target', headers={'Origin': 'https://example.com'})
+        self.assertEqual(status, 403)
+
+    def test_joint_preconditions_recheck_source_and_legacy_signature(self):
+        source_id = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'
+        report_id = 'ffffffff-ffff-ffff-ffff-ffffffffffff'
+        source_dir = Path(self.temp.name) / source_id.replace('-', '')
+        source_dir.mkdir()
+        self.addCleanup(shutil.rmtree, source_dir)
+        content = b'id\n1\n'
+        digest = hashlib.sha256(content).hexdigest()
+        source_path = source_dir / 'source.csv'
+        source_path.write_bytes(content)
+        (source_dir / 'metadata.json').write_text(json.dumps({'id': source_id, 'sha256': digest, 'sizeBytes': len(content), 'delimiter': ',', 'inspection': {'recordCount': 1}}), encoding='utf-8')
+        report_dir = Path(self.temp.name) / 'reports' / report_id.replace('-', '')
+        report_dir.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, report_dir)
+        report = {'id': report_id, 'source': {'id': source_id, 'sha256': digest, 'delimiter': ',', 'recordCount': 1}}
+        (report_dir / 'report.json').write_text(json.dumps(report), encoding='utf-8')
+        path = '/api/local/reports/' + report_id + '/check-preconditions'
+        status, body = self.request('POST', path)
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        self.assertEqual((result['source'], result['target'], result['overall']), ('intact', 'not_available', 'new_report_required'))
+        source_path.write_bytes(b'id\n2\n')
+        status, body = self.request('POST', path)
+        self.assertEqual(json.loads(body)['source'], 'changed')
+        source_path.unlink()
+        status, body = self.request('POST', path)
+        self.assertEqual(json.loads(body)['source'], 'missing')
+        status, _ = self.request('POST', path, headers={'Origin': 'https://example.com'})
         self.assertEqual(status, 403)
         status, _ = self.request('GET', '/api/local/reports', headers={'Origin': 'https://example.com'})
         self.assertEqual(status, 403)

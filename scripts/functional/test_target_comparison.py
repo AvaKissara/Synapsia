@@ -135,12 +135,21 @@ def main():
                 signature_status, signature_response = request(base, 'POST', signature_path)
                 if signature_status != 200 or signature_response.get('status') != expected:
                     raise RuntimeError(f'Contrôle d’empreinte inattendu : HTTP {signature_status}, {signature_response}')
+            preconditions_path = '/api/local/reports/' + report['id'] + '/check-preconditions'
+            def expect_preconditions(expected_source, expected_target, expected_overall):
+                check_status, check_response = request(base, 'POST', preconditions_path)
+                expected_check = {'source': expected_source, 'target': expected_target, 'overall': expected_overall}
+                if check_status != 200 or any(check_response.get(key) != value for key, value in expected_check.items()):
+                    raise RuntimeError(f'Contrôle conjoint inattendu : HTTP {check_status}, {check_response}')
             expect_signature('unchanged')
             expect_signature('unchanged')
+            expect_preconditions('intact', 'unchanged', 'no_change_detected')
             print('OK Empreinte de cible stable sans changement')
+            print('OK Source et cible vérifiées ensemble sans changement détecté')
             command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
                     'ALTER TABLE public.compare_fixture ADD COLUMN added text')
             expect_signature('changed')
+            expect_preconditions('intact', 'changed', 'new_report_required')
             command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
                     'ALTER TABLE public.compare_fixture DROP COLUMN added')
             expect_signature('unchanged')
@@ -162,6 +171,7 @@ def main():
             command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
                     'ALTER TABLE public.compare_fixture RENAME TO compare_fixture_renamed')
             expect_signature('target_unavailable')
+            expect_preconditions('intact', 'target_unavailable', 'inconclusive')
             command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
                     'ALTER TABLE public.compare_fixture_renamed RENAME TO compare_fixture')
             expect_signature('unchanged')
@@ -189,6 +199,9 @@ def main():
             legacy_status, legacy_response = request(base, 'POST', '/api/local/reports/' + legacy_id + '/check-target')
             if legacy_status != 200 or legacy_response.get('status') != 'not_available':
                 raise RuntimeError('Rapport ancien sans empreinte mal traité')
+            legacy_status, legacy_response = request(base, 'POST', '/api/local/reports/' + legacy_id + '/check-preconditions')
+            if legacy_status != 200 or legacy_response.get('source') != 'intact' or legacy_response.get('target') != 'not_available' or legacy_response.get('overall') != 'new_report_required':
+                raise RuntimeError('Contrôle conjoint d’un ancien rapport incorrect')
             print('OK Rapport ancien sans empreinte indiqué comme non vérifiable')
             print('OK Quatre rejets distincts atteignent le seuil sans le dépasser')
             for threshold, error_code in [(3, None), (7, 'invalid_reject_threshold'), (-1, 'invalid_reject_threshold'), (None, 'invalid_reject_threshold')]:
@@ -273,6 +286,10 @@ def main():
             if status != 409 or report_status != 200 or restored != report:
                 raise RuntimeError('Historique ou contrôle de source altérée incorrect')
             print('OK Source altérée refusée ; rapport historique conservé')
+            expect_preconditions('changed', 'unchanged', 'new_report_required')
+            source_path.unlink()
+            expect_preconditions('missing', 'unchanged', 'new_report_required')
+            print('OK Source altérée ou absente : nouvelle simulation nécessaire')
             process.terminate()
             try:
                 process.wait(timeout=10)
