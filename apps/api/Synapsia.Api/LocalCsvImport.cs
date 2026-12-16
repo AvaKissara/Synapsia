@@ -13,7 +13,7 @@ public static class LocalCsvImport
     private const long MaxFileBytes = 52_428_800;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private sealed record SourceInfo(Guid Id, string Sha256, long SizeBytes, string Delimiter, JsonElement Inspection);
-    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns, bool CompareTarget = false, bool CreateReport = false, int? RejectThreshold = null);
+    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns, bool CompareTarget = false, bool CreateReport = false, int? RejectThreshold = null, Guid? RevisionId = null);
     private sealed record ValueMapping(int Index, string Name, string Type);
     private sealed record TargetChecks(bool CanSelect, bool CanInsert, bool RowSecurityEnabled, bool RowSecurityActive,
         bool HasCheckConstraints, bool HasForeignKeys, bool HasAdditionalUniqueConstraints, bool HasUserTriggers, bool HasRewriteRules, bool IsPartition,
@@ -30,6 +30,7 @@ public static class LocalCsvImport
         var root = Path.GetFullPath(app.Configuration["CsvImport:StoragePath"] ?? Path.Combine(defaultRoot, ".local", "sources"));
         var python = app.Configuration["CsvImport:Python"] ?? "python3";
         var inspector = Path.GetFullPath(app.Configuration["CsvImport:Inspector"] ?? Path.Combine(defaultRoot, "scripts", "functional", "csv_inspect.py"));
+        LocalRevisions.Map(app, root);
 
         app.MapGet("/", async (HttpContext http, IWebHostEnvironment env) =>
         {
@@ -273,6 +274,18 @@ public static class LocalCsvImport
                 if (headers.Length != request.Columns.Length) return Results.BadRequest(new { error = "invalid_mapping" });
                 if (request.CreateReport && (request.RejectThreshold is null || request.RejectThreshold < 0 || request.RejectThreshold > info.Inspection.GetProperty("recordCount").GetInt32()))
                     return Results.UnprocessableEntity(new { error = "invalid_reject_threshold" });
+                if (request.RevisionId is not null)
+                {
+                    if (!request.CreateReport || request.RevisionId == Guid.Empty) return Results.BadRequest(new { error = "invalid_revision" });
+                    var revision = await LocalRevisions.Load(root, request.RevisionId.Value, http.RequestAborted);
+                    if (revision is null) return Results.NotFound(new { error = "revision_not_found" });
+                    if (revision.Source.Id != info.Id || !string.Equals(revision.Source.Sha256, info.Sha256, StringComparison.OrdinalIgnoreCase)
+                        || revision.Source.Delimiter != info.Delimiter || revision.Source.RecordCount != info.Inspection.GetProperty("recordCount").GetInt32()
+                        || revision.Target.Schema != request.Schema || revision.Target.Table != request.Table
+                        || !string.Equals(revision.Target.ConnectionIdentity, LocalRevisions.ConnectionIdentity(connectionString), StringComparison.Ordinal)
+                        || revision.Configuration.RejectThreshold != request.RejectThreshold || !revision.Configuration.Columns.SequenceEqual(request.Columns, StringComparer.Ordinal))
+                        return Results.Conflict(new { error = "revision_mismatch" });
+                }
                 var target = new Dictionary<string, (string Type, bool Generated, bool SinglePrimaryKey)>(StringComparer.Ordinal);
                 await using (var connection = new NpgsqlConnection(connectionString))
                 {
@@ -332,7 +345,7 @@ public static class LocalCsvImport
                             var exceeded = rejected > request.RejectThreshold!.Value;
                             var reportId = Guid.NewGuid();
                             var report = new {
-                                id = reportId, version = 1, generatedAtUtc = DateTimeOffset.UtcNow, status = "partial",
+                                id = reportId, version = 1, generatedAtUtc = DateTimeOffset.UtcNow, status = "partial", revisionId = request.RevisionId,
                                 source = new { id = info.Id, sha256 = info.Sha256, delimiter = info.Delimiter, recordCount = result.RootElement.GetProperty("recordCount").GetInt32() },
                                 target = new { schema = request.Schema, table = request.Table, primaryKey = primary },
                                 configuration = new { columns = request.Columns, rejectThreshold = request.RejectThreshold.Value },

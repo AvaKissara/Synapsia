@@ -289,8 +289,86 @@ class LocalImportTests(unittest.TestCase):
         self.assertEqual(json.loads(body)['source'], 'missing')
         status, _ = self.request('POST', path, headers={'Origin': 'https://example.com'})
         self.assertEqual(status, 403)
+
+    def test_revision_listing_and_local_origin(self):
+        revision_id = '99999999-9999-9999-9999-999999999999'
+        revision_dir = Path(self.temp.name) / 'revisions' / revision_id.replace('-', '')
+        revision_dir.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, revision_dir)
+        revision = {'id': revision_id, 'version': 1, 'createdAtUtc': '2026-01-01T12:00:00+00:00', 'status': 'draft',
+                    'source': {'id': '11111111-1111-1111-1111-111111111111', 'sha256': 'a' * 64, 'delimiter': ',', 'recordCount': 2},
+                    'target': {'schema': 'public', 'table': 'clients', 'connectionIdentity': 'b' * 64},
+                    'configuration': {'columns': ['id'], 'rejectThreshold': 0}}
+        (revision_dir / 'revision.json').write_text(json.dumps(revision), encoding='utf-8')
+        status, body = self.request('GET', '/api/local/revisions/' + revision_id)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), revision)
+        status, body = self.request('GET', '/api/local/revisions')
+        self.assertEqual(status, 200)
+        self.assertIn(revision_id, [item['id'] for item in json.loads(body)['revisions']])
+        status, _ = self.request('GET', '/api/local/revisions', headers={'Origin': 'https://example.com'})
+        self.assertEqual(status, 403)
         status, _ = self.request('GET', '/api/local/reports', headers={'Origin': 'https://example.com'})
         self.assertEqual(status, 403)
+
+
+class RevisionCreationTests(unittest.TestCase):
+    request = LocalImportTests.request
+    upload = LocalImportTests.upload
+
+    def test_create_revision_and_refuse_changed_configuration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1', 0))
+                self.base = f'http://127.0.0.1:{sock.getsockname()[1]}'
+            environment = os.environ.copy()
+            environment['CsvImport__StoragePath'] = temp
+            environment['CsvImport__Python'] = sys.executable
+            environment.pop('CsvImport__Inspector', None)
+            environment['LocalTarget__ConnectionString'] = 'Host=127.0.0.1;Port=55432;Database=synthetic;Username=writer;Password=synthetic_password'
+            process = subprocess.Popen(['dotnet', 'run', '--no-build', '--project', str(API), '--urls', self.base], cwd=temp, env=environment,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                for _ in range(150):
+                    if process.poll() is not None:
+                        self.fail('API did not start')
+                    try:
+                        with urllib.request.urlopen(self.base + '/health/live', timeout=1):
+                            break
+                    except (OSError, urllib.error.URLError):
+                        time.sleep(.1)
+                else:
+                    self.fail('API startup timed out')
+                status, body = self.upload(b'id,name\n1,Alice\n')
+                self.assertEqual(status, 201)
+                source = json.loads(body)
+                revision_body = {'sourceId': source['id'], 'sourceSha256': source['sha256'], 'schema': 'public', 'table': 'clients', 'columns': ['id', 'name'], 'rejectThreshold': 0}
+                headers = {'Content-Type': 'application/json'}
+                status, body = self.request('POST', '/api/local/revisions', json.dumps(revision_body).encode(), headers)
+                self.assertEqual(status, 201, body)
+                revision = json.loads(body)
+                self.assertEqual(revision['status'], 'draft')
+                self.assertNotIn(b'synthetic_password', body)
+                status, body = self.request('GET', '/api/local/revisions/' + revision['id'])
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body), revision)
+                changed = {'sourceId': source['id'], 'schema': 'public', 'table': 'clients', 'columns': ['id', ''], 'rejectThreshold': 0, 'createReport': True, 'revisionId': revision['id']}
+                status, body = self.request('POST', '/api/local/target/check-values', json.dumps(changed).encode(), headers)
+                self.assertEqual(status, 409, body)
+                self.assertEqual(json.loads(body)['error'], 'revision_mismatch')
+                path = Path(temp) / source['id'].replace('-', '') / 'source.csv'
+                path.write_bytes(b'id,name\n1,ALICE\n')
+                status, body = self.request('POST', '/api/local/revisions', json.dumps(revision_body).encode(), headers)
+                self.assertEqual(status, 409, body)
+                self.assertEqual(json.loads(body)['error'], 'source_integrity_failed')
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
 
 
 if __name__ == "__main__":

@@ -27,6 +27,13 @@
     <div class="eyebrow">Préparation · 01</div>
     <h1>Importer un fichier CSV</h1>
     <p class="lead">Ajoutez un fichier synthétique pour vérifier sa structure et découvrir ses premières lignes. Chaque import crée une version distincte.</p>
+    <section class="card" style="margin-bottom:20px" aria-labelledby="revisions-title">
+      <h2 id="revisions-title">Révisions enregistrées</h2>
+      <p class="hint">Configurations locales figées, non approuvées. Chaque enregistrement crée une nouvelle référence.</p>
+      <button id="refresh-revisions" type="button">Actualiser les révisions</button>
+      <p id="revisions-status" class="status" role="status" aria-live="polite"></p>
+      <div id="revisions-list"></div>
+    </section>
     <section class="card" style="margin-bottom:20px" aria-labelledby="reports-title">
       <h2 id="reports-title">Rapports enregistrés</h2>
       <p class="hint">Retrouvez vos rapports de simulation partielle et leur configuration. Les résultats décrivent la cible au moment du contrôle.</p>
@@ -76,6 +83,8 @@
         <input id="reject-threshold" type="number" min="0" step="1" value="0" required>
         <p class="hint">Le seuil est dépassé uniquement si le nombre de lignes rejetées distinctes est supérieur à cette valeur.</p>
         <button type="submit">Enregistrer le brouillon</button>
+        <button id="create-revision" type="button">Créer une révision enregistrée</button>
+        <p id="revision-status" class="status" role="status" aria-live="polite"></p>
         <button id="check-mapping" type="button">Vérifier le mapping</button>
         <button id="check-values" type="button">Vérifier les valeurs et la clé</button>
         <button id="compare-target" type="button">Comparer à la cible</button>
@@ -97,7 +106,7 @@
   </main>
   <script>
     const form = document.getElementById('import-form'), status = document.getElementById('status'), submit = document.getElementById('submit');
-    let activeSource = null, currentReport = null, navigationVersion = 0, reportsVersion = 0;
+    let activeSource = null, activeRevision = null, currentReport = null, navigationVersion = 0, reportsVersion = 0, revisionsVersion = 0;
     function clearReport() { currentReport = null; document.getElementById('report-section').hidden = true; document.getElementById('report-content').replaceChildren(); document.getElementById('target-signature-status').textContent = ''; }
     function showReport(report) {
       currentReport = report;
@@ -105,6 +114,7 @@
       const content = document.getElementById('report-content'); content.replaceChildren();
       const lines = [
         `Référence du rapport : ${report.id}`,
+        report.revisionId ? `Révision : ${report.revisionId}` : 'Rapport ancien non lié à une révision enregistrée.',
         `Généré le ${new Date(report.generatedAtUtc).toLocaleString('fr-FR')}.`,
         `Source : ${report.source.id} · SHA-256 : ${report.source.sha256}`,
         `Cible : ${report.target.schema}.${report.target.table} · clé : ${report.target.primaryKey}`,
@@ -175,6 +185,17 @@
     // END MAPPING CHECK
     const mappingForm = document.getElementById('mapping-form'), mappingRows = document.getElementById('mapping-rows'), mappingStatus = document.getElementById('mapping-status');
     const tableSelect = document.getElementById('discovered-tables'), targetStatus = document.getElementById('target-status'), columnOptions = document.getElementById('target-columns');
+    const revisionStatus = document.getElementById('revision-status');
+    function revisionMatches(revision) {
+      return !!activeSource && revision.source.id === activeSource.id && revision.source.sha256 === activeSource.sha256
+        && document.getElementById('target-table').value.trim() === revision.target.schema + '.' + revision.target.table
+        && document.getElementById('reject-threshold').valueAsNumber === revision.configuration.rejectThreshold
+        && JSON.stringify(Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim())) === JSON.stringify(revision.configuration.columns);
+    }
+    function invalidateRevisionIfChanged() {
+      if (activeRevision && !revisionMatches(activeRevision)) { activeRevision = null; revisionStatus.textContent = 'Configuration modifiée : créez une nouvelle révision avant de générer un rapport.'; }
+    }
+    function activateRevision(revision) { activeRevision = revision; revisionStatus.textContent = `Révision enregistrée : ${revision.id} · non approuvée.`; }
     let discoveredTables = [];
     document.getElementById('discover-target').addEventListener('click', async () => {
       clearReport();
@@ -196,11 +217,13 @@
       columnOptions.replaceChildren(); if (tableSelect.value === '') return;
       const table = discoveredTables[Number(tableSelect.value)];
       document.getElementById('target-table').value = table.schema + '.' + table.name;
+      invalidateRevisionIfChanged();
       table.columns.forEach(column => { const option = document.createElement('option'); option.value = column.name; option.label = `${column.type}${column.nullable ? '' : ' · obligatoire'}${column.generated ? ' · générée ou identité' : ''}`; columnOptions.append(option); });
       targetStatus.textContent = `${table.columns.length} colonne(s) découvertes. Les contraintes et la compatibilité restent à vérifier.`;
     });
     function showMapping(info) {
       clearReport();
+      activeRevision = null; revisionStatus.textContent = '';
       activeSource = info; mappingRows.replaceChildren(); mappingStatus.textContent = ''; mappingStatus.className = 'status';
       document.getElementById('mapping-check-result').replaceChildren();
       document.getElementById('value-check-result').replaceChildren();
@@ -228,7 +251,23 @@
       try { localStorage.setItem('synapsia.mapping.v1.' + activeSource.id, JSON.stringify({ table, columns, rejectThreshold })); mappingStatus.className = 'status'; mappingStatus.textContent = 'Brouillon enregistré dans ce navigateur. Compatibilité PostgreSQL non vérifiée.'; }
       catch (_) { mappingStatus.textContent = 'Impossible d’enregistrer le brouillon dans ce navigateur.'; }
     });
-    mappingForm.addEventListener('input', () => { clearReport(); document.getElementById('mapping-check-result').replaceChildren(); document.getElementById('value-check-result').replaceChildren(); });
+    mappingForm.addEventListener('input', () => { invalidateRevisionIfChanged(); clearReport(); document.getElementById('mapping-check-result').replaceChildren(); document.getElementById('value-check-result').replaceChildren(); });
+    document.getElementById('create-revision').addEventListener('click', async event => {
+      if (!activeSource || tableSelect.value === '') { revisionStatus.className = 'status error'; revisionStatus.textContent = 'Chargez et sélectionnez une table avant de créer une révision.'; return; }
+      const source = activeSource, table = discoveredTables[Number(tableSelect.value)], selectedIndex = tableSelect.value;
+      const tableText = document.getElementById('target-table').value.trim(), columns = Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), rejectThreshold = document.getElementById('reject-threshold').valueAsNumber;
+      if (tableText !== table.schema + '.' + table.name || !columns.some(Boolean) || new Set(columns.filter(Boolean)).size !== columns.filter(Boolean).length || !Number.isInteger(rejectThreshold) || rejectThreshold < 0 || rejectThreshold > source.inspection.recordCount) { revisionStatus.className = 'status error'; revisionStatus.textContent = 'Vérifiez la table sélectionnée, les colonnes et le seuil.'; return; }
+      const snapshot = JSON.stringify([tableText, columns, rejectThreshold]); const button = event.currentTarget; button.disabled = true; revisionStatus.className = 'status'; revisionStatus.textContent = 'Enregistrement de la révision…';
+      try {
+        const response = await fetch('/api/local/revisions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId: source.id, sourceSha256: source.sha256, schema: table.schema, table: table.name, columns, rejectThreshold }) });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error === 'source_integrity_failed' ? 'La source a changé : importez une nouvelle version.' : 'La révision ne peut pas être enregistrée.');
+        loadRevisions();
+        if (!activeSource || activeSource.id !== source.id || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), document.getElementById('reject-threshold').valueAsNumber]) !== snapshot) { revisionStatus.textContent = 'Révision enregistrée, mais la configuration affichée a changé ; retrouvez-la dans la liste.'; return; }
+        revisionStatus.className = 'status'; activateRevision(data); clearReport(); history.replaceState(null, '', '#revision-' + data.id);
+      } catch (error) { revisionStatus.className = 'status error'; revisionStatus.textContent = error.message; }
+      finally { button.disabled = false; }
+    });
     async function checkValues(event) {
       const createReport = event.currentTarget.id === 'create-report', compareTarget = event.currentTarget.id === 'compare-target' || createReport;
       if (createReport) clearReport();
@@ -238,13 +277,15 @@
       const tableText = document.getElementById('target-table').value.trim(), columns = Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim());
       if (tableText !== table.schema + '.' + table.name) { result.textContent = 'Sélectionnez à nouveau la table cible.'; return; }
       const rejectThreshold = createReport ? document.getElementById('reject-threshold').valueAsNumber : null;
+      if (createReport && (!activeRevision || !revisionMatches(activeRevision))) { result.textContent = 'Créez une révision enregistrée correspondant à cette configuration avant de générer le rapport.'; return; }
+      const revisionId = createReport ? activeRevision.id : null;
       if (createReport && (!Number.isInteger(rejectThreshold) || rejectThreshold < 0 || rejectThreshold > activeSource.inspection.recordCount)) { result.textContent = 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.'; return; }
       const snapshot = JSON.stringify([tableText, columns, rejectThreshold]); result.textContent = compareTarget ? 'Comparaison en lecture avec la cible…' : 'Vérification de toutes les lignes…';
       try {
-        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId, schema: table.schema, table: table.name, columns, compareTarget, createReport, rejectThreshold }) });
+        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId, schema: table.schema, table: table.name, columns, compareTarget, createReport, rejectThreshold, revisionId }) });
         const data = await response.json();
-        if (!response.ok) throw new Error(data.error === 'mapping_type_unavailable' ? 'Ce contrôle accepte uniquement les colonnes cibles text, integer et bigint existantes et non générées.' : data.error === 'source_integrity_failed' ? 'La source a été modifiée : importez une nouvelle version.' : data.error === 'invalid_mapping' ? 'Vérifiez les colonnes mappées et leurs doublons.' : data.error === 'invalid_reject_threshold' ? 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.' : data.error === 'primary_key_unmapped' ? 'La clé primaire doit être mappée avant comparaison.' : data.error === 'unsupported_primary_key' ? 'La comparaison nécessite une clé primaire simple integer ou bigint non différée.' : 'La vérification est indisponible.');
-        if (!activeSource || activeSource.id !== sourceId || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), createReport ? document.getElementById('reject-threshold').valueAsNumber : null]) !== snapshot) { result.textContent = 'Le mapping ou le seuil a changé ; relancez la vérification.'; return; }
+        if (!response.ok) throw new Error(data.error === 'mapping_type_unavailable' ? 'Ce contrôle accepte uniquement les colonnes cibles text, integer et bigint existantes et non générées.' : data.error === 'source_integrity_failed' ? 'La source a été modifiée : importez une nouvelle version.' : data.error === 'revision_mismatch' ? 'La révision ne correspond plus à la source, à la cible ou à la configuration. Créez une nouvelle révision.' : data.error === 'revision_not_found' ? 'La révision enregistrée est introuvable.' : data.error === 'invalid_mapping' ? 'Vérifiez les colonnes mappées et leurs doublons.' : data.error === 'invalid_reject_threshold' ? 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.' : data.error === 'primary_key_unmapped' ? 'La clé primaire doit être mappée avant comparaison.' : data.error === 'unsupported_primary_key' ? 'La comparaison nécessite une clé primaire simple integer ou bigint non différée.' : 'La vérification est indisponible.');
+        if (!activeSource || activeSource.id !== sourceId || (createReport && (!activeRevision || activeRevision.id !== revisionId)) || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), createReport ? document.getElementById('reject-threshold').valueAsNumber : null]) !== snapshot) { result.textContent = 'La révision, le mapping ou le seuil a changé ; relancez la vérification.'; return; }
         result.replaceChildren();
         if (createReport) { showReport(data.report); history.replaceState(null, '', '#rapport-' + data.report.id); loadReports(); result.textContent = 'Rapport partiel enregistré et affiché ci-dessous.'; return; }
         if (compareTarget) {
@@ -330,10 +371,26 @@
       } catch (_) { if (version === reportsVersion) { state.className = 'status error'; state.textContent = 'Impossible de charger les rapports enregistrés.'; } }
     }
     document.getElementById('refresh-reports').addEventListener('click', loadReports);
+    async function loadRevisions() {
+      const version = ++revisionsVersion, state = document.getElementById('revisions-status'), list = document.getElementById('revisions-list');
+      state.className = 'status'; state.textContent = 'Chargement des révisions…'; list.replaceChildren();
+      try {
+        const data = await readResponse(await fetch('/api/local/revisions')); if (version !== revisionsVersion) return;
+        state.textContent = data.revisions.length ? `${data.revisions.length} révision(s) affichée(s).` : 'Aucune révision lisible enregistrée.';
+        if (data.revisions.length) {
+          const items = document.createElement('ul'); for (const revision of data.revisions) {
+            const item = document.createElement('li'), link = document.createElement('a'); link.href = '#revision-' + revision.id; link.textContent = `${new Date(revision.createdAtUtc).toLocaleString('fr-FR')} · ${revision.target.schema}.${revision.target.table} · ${revision.id}`; link.addEventListener('click', () => { if (location.hash === link.hash) navigateHash(); }); item.append(link); items.append(item);
+          } list.append(items);
+        }
+        if (data.unreadable) state.textContent += ` ${data.unreadable} révision(s) illisible(s) ignorée(s).`;
+        if (data.truncated) state.textContent += ' Liste limitée : toutes les révisions ne sont pas affichées.';
+      } catch (_) { if (version === revisionsVersion) { state.className = 'status error'; state.textContent = 'Impossible de charger les révisions enregistrées.'; } }
+    }
+    document.getElementById('refresh-revisions').addEventListener('click', loadRevisions);
     async function navigateHash() {
       const version = ++navigationVersion, hash = location.hash;
-      activeSource = null; clearReport(); document.getElementById('mapping-section').hidden = true; document.getElementById('result').hidden = true; document.getElementById('empty').hidden = false; tableSelect.value = ''; columnOptions.replaceChildren(); status.className = 'status';
-      if (!/^#rapport-[0-9a-f-]{36}$/i.test(hash) && !/^#[0-9a-f-]{36}$/i.test(hash)) { status.textContent = ''; return; }
+      activeSource = null; activeRevision = null; clearReport(); document.getElementById('mapping-section').hidden = true; document.getElementById('result').hidden = true; document.getElementById('empty').hidden = false; tableSelect.value = ''; columnOptions.replaceChildren(); status.className = 'status';
+      if (!/^#rapport-[0-9a-f-]{36}$/i.test(hash) && !/^#revision-[0-9a-f-]{36}$/i.test(hash) && !/^#[0-9a-f-]{36}$/i.test(hash)) { status.textContent = ''; return; }
       if (/^#rapport-/i.test(hash)) {
         status.textContent = 'Recherche du rapport enregistré…';
         try {
@@ -342,12 +399,28 @@
           try {
             const info = await readResponse(await fetch('/api/local/sources/' + report.source.id)); if (version !== navigationVersion) return;
             if (info.sha256 !== report.source.sha256 || !Array.isArray(report.configuration.columns) || report.configuration.columns.length !== info.inspection.headers.length) throw new Error('La source ne correspond plus au rapport ; la configuration ne peut pas être restaurée.');
+            let revision = null;
+            if (report.revisionId) { try { revision = await readResponse(await fetch('/api/local/revisions/' + report.revisionId)); } catch (_) { /* Historical report remains readable. */ } if (version !== navigationVersion) return; }
             show(info); document.getElementById('target-table').value = report.target.schema + '.' + report.target.table;
             Array.from(mappingRows.querySelectorAll('input')).forEach((input, index) => { input.value = report.configuration.columns[index]; });
             document.getElementById('reject-threshold').value = report.configuration.rejectThreshold;
+            if (revision && revision.id === report.revisionId && revisionMatches(revision)) activateRevision(revision);
+            else if (report.revisionId) revisionStatus.textContent = 'Révision associée indisponible ou différente : créez une nouvelle révision avant un nouveau rapport.';
             showReport(report); status.textContent = 'Rapport et configuration retrouvés. Rechargez et sélectionnez la table pour refaire les contrôles.';
           } catch (error) { if (version !== navigationVersion) return; showReport(report); status.className = 'status error'; status.textContent = 'Rapport retrouvé, mais source indisponible ou différente : ' + error.message; }
         } catch (error) { if (version !== navigationVersion) return; status.className = 'status error'; status.textContent = error.message; }
+      } else if (/^#revision-/i.test(hash)) {
+        status.textContent = 'Recherche de la révision enregistrée…';
+        try {
+          const revision = await readResponse(await fetch('/api/local/revisions/' + hash.slice(10))); if (version !== navigationVersion) return;
+          const info = await readResponse(await fetch('/api/local/sources/' + revision.source.id)); if (version !== navigationVersion) return;
+          if (info.sha256 !== revision.source.sha256 || !Array.isArray(revision.configuration.columns) || revision.configuration.columns.length !== info.inspection.headers.length) throw new Error('La source ne correspond plus à la révision.');
+          show(info); document.getElementById('target-table').value = revision.target.schema + '.' + revision.target.table;
+          Array.from(mappingRows.querySelectorAll('input')).forEach((input, index) => { input.value = revision.configuration.columns[index]; });
+          document.getElementById('reject-threshold').value = revision.configuration.rejectThreshold;
+          if (!revisionMatches(revision)) throw new Error('La configuration de la révision est incorrecte.');
+          activateRevision(revision); status.textContent = 'Révision retrouvée. Rechargez et sélectionnez la table pour générer un rapport.';
+        } catch (error) { if (version !== navigationVersion) return; activeRevision = null; status.className = 'status error'; status.textContent = 'Révision non restaurée : ' + error.message; }
       } else {
         status.textContent = 'Vérification de la version enregistrée…';
         try { const info = await readResponse(await fetch('/api/local/sources/' + hash.slice(1))); if (version !== navigationVersion) return; show(info); status.textContent = 'Version retrouvée.'; }
@@ -355,7 +428,7 @@
       }
     }
     window.addEventListener('hashchange', navigateHash);
-    navigateHash(); loadReports();
+    navigateHash(); loadReports(); loadRevisions();
   </script>
 </body>
 </html>

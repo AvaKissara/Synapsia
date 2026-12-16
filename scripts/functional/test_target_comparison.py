@@ -127,6 +127,26 @@ def main():
             if 'Alice' in json.dumps(report) or 'Bob' in json.dumps(report):
                 raise RuntimeError('Le rapport contient des valeurs brutes')
             print('OK Rapport partiel lié à la source, au mapping et aux contrôles')
+            revision_data = {'sourceId': source['id'], 'sourceSha256': source['sha256'], 'schema': 'public', 'table': 'compare_fixture',
+                             'columns': ['id', 'name'], 'rejectThreshold': 4}
+            revision_status, revision = request(base, 'POST', '/api/local/revisions', json.dumps(revision_data).encode(), {'Content-Type': 'application/json'})
+            if revision_status != 201 or revision['status'] != 'draft' or revision['source']['sha256'] != source['sha256']:
+                raise RuntimeError(f'Création de la révision refusée ou incorrecte : HTTP {revision_status}, {revision}')
+            revision_path = '/api/local/revisions/' + revision['id']
+            revision_status, fetched_revision = request(base, 'GET', revision_path)
+            if revision_status != 200 or fetched_revision != revision or 'synthetic_reader' in json.dumps(revision):
+                raise RuntimeError('Révision persistée incorrecte ou données de connexion exposées')
+            linked = {'sourceId': source['id'], 'schema': 'public', 'table': 'compare_fixture', 'columns': ['id', 'name'],
+                      'createReport': True, 'rejectThreshold': 4, 'revisionId': revision['id']}
+            linked_status, linked_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(linked).encode(), {'Content-Type': 'application/json'})
+            if linked_status != 200 or linked_response['report']['revisionId'] != revision['id']:
+                raise RuntimeError('Rapport non associé à la révision demandée')
+            linked['rejectThreshold'] = 3
+            mismatch_status, mismatch = request(base, 'POST', '/api/local/target/check-values', json.dumps(linked).encode(), {'Content-Type': 'application/json'})
+            if mismatch_status != 409 or mismatch.get('error') != 'revision_mismatch':
+                raise RuntimeError('Modification de la révision non refusée')
+            print('OK Révision figée enregistrée et rapport lié à sa référence')
+            print('OK Configuration différente refusée pour la même révision')
             signature = report.get('targetSignature') or {}
             if signature.get('version') != 1 or signature.get('algorithm') != 'sha256' or len(signature.get('sha256', '')) != 64:
                 raise RuntimeError('Empreinte de cible manquante ou incorrecte')
@@ -274,6 +294,11 @@ def main():
             if status != 200 or restored != report:
                 raise RuntimeError('Le rapport ne survit pas au redémarrage')
             print('OK Rapport et configuration retrouvés après redémarrage')
+            revision_status, fetched_revision = request(base, 'GET', revision_path)
+            list_status, revision_list = request(base, 'GET', '/api/local/revisions')
+            if revision_status != 200 or fetched_revision != revision or list_status != 200 or not any(item['id'] == revision['id'] for item in revision_list['revisions']):
+                raise RuntimeError('Révision introuvable après redémarrage')
+            print('OK Révision persistée et retrouvée dans la liste après redémarrage')
             status, listing = request(base, 'GET', '/api/local/reports')
             summaries = [item for item in listing['reports'] if item['id'] == report['id']]
             if status != 200 or len(summaries) != 1 or summaries[0]['sourceId'] != source['id'] or summaries[0]['table'] != 'compare_fixture' or summaries[0]['rejectThreshold'] != 4:
@@ -281,6 +306,10 @@ def main():
             print('OK Rapport retrouvé dans la liste après redémarrage')
             source_path = Path(temp) / source['id'].replace('-', '') / 'source.csv'
             source_path.write_bytes(csv.replace(b'Alice', b'ALICE'))
+            revision_status, changed_source = request(base, 'POST', '/api/local/revisions', json.dumps(revision_data).encode(), {'Content-Type': 'application/json'})
+            if revision_status != 409 or changed_source.get('error') != 'source_integrity_failed':
+                raise RuntimeError('Une révision a accepté une source altérée')
+            print('OK Nouvelle révision refusée pour une source altérée')
             status, _ = request(base, 'GET', '/api/local/sources/' + source['id'])
             report_status, restored = request(base, 'GET', '/api/local/reports/' + report['id'])
             if status != 409 or report_status != 200 or restored != report:
