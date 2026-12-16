@@ -253,6 +253,11 @@ class LocalImportTests(unittest.TestCase):
         self.assertEqual(listing['unreadable'], 1)
         self.assertFalse(listing['truncated'])
         self.assertNotIn(b'not-for-list', body)
+        status, body = self.request('POST', '/api/local/reports/' + ids[0] + '/check-target')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['status'], 'not_available')
+        status, _ = self.request('POST', '/api/local/reports/' + ids[0] + '/check-target', headers={'Origin': 'https://example.com'})
+        self.assertEqual(status, 403)
         status, _ = self.request('GET', '/api/local/reports', headers={'Origin': 'https://example.com'})
         self.assertEqual(status, 403)
 

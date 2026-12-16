@@ -18,7 +18,7 @@ public static class LocalCsvImport
     private sealed record TargetChecks(bool CanSelect, bool CanInsert, bool RowSecurityEnabled, bool RowSecurityActive,
         bool HasCheckConstraints, bool HasForeignKeys, bool HasAdditionalUniqueConstraints, bool HasUserTriggers, bool HasRewriteRules, bool IsPartition,
         List<string> MissingRequiredColumns, List<string> DefaultsToReview, List<string> GeneratedToReview, List<string> MappedColumnsWithoutInsert);
-    private sealed record TargetComparison(int Examined, int Excluded, int Absent, int Conforming, int Conflicting, List<object> Examples, TargetChecks TargetChecks);
+    private sealed record TargetComparison(int Examined, int Excluded, int Absent, int Conforming, int Conflicting, List<object> Examples, TargetChecks TargetChecks, TargetSchemaFingerprint.Signature? TargetSignature);
     private sealed record ReportFinding(string Code, string Message);
     private sealed record ReportSummary(Guid Id, DateTimeOffset GeneratedAtUtc, Guid SourceId, string Schema, string Table, int BlockingCount, int RejectThreshold, int RejectedDistinct);
     private sealed class InspectorUnavailableException(string reason) : Exception(reason);
@@ -197,6 +197,47 @@ public static class LocalCsvImport
             }
         });
 
+        app.MapPost("/api/local/reports/{id:guid}/check-target", async (Guid id, HttpContext http) =>
+        {
+            if (!IsLocal(http)) return Results.StatusCode(403);
+            var path = Path.Combine(root, "reports", id.ToString("N"), "report.json");
+            try
+            {
+                if (!File.Exists(path)) return Results.NotFound(new { error = "report_not_found" });
+                using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path, http.RequestAborted));
+                var report = document.RootElement;
+                if (report.GetProperty("id").GetGuid() != id) return Results.Conflict(new { error = "report_unavailable" });
+                if (!report.TryGetProperty("targetSignature", out var signature) || signature.ValueKind == JsonValueKind.Null)
+                    return Results.Ok(new { status = "not_available" });
+                if (signature.GetProperty("version").GetInt32() != 1 || signature.GetProperty("algorithm").GetString() != "sha256")
+                    return Results.Ok(new { status = "unsupported_version" });
+                var expected = signature.GetProperty("sha256").GetString();
+                if (expected is null || expected.Length != 64 || !expected.All(Uri.IsHexDigit)) return Results.Conflict(new { error = "report_unavailable" });
+                var target = report.GetProperty("target");
+                var schema = target.GetProperty("schema").GetString(); var table = target.GetProperty("table").GetString();
+                if (string.IsNullOrEmpty(schema) || string.IsNullOrEmpty(table)) return Results.Conflict(new { error = "report_unavailable" });
+                var connectionString = app.Configuration["LocalTarget:ConnectionString"];
+                if (string.IsNullOrWhiteSpace(connectionString)) return Results.Json(new { error = "target_not_configured" }, statusCode: 503);
+                await using var connection = new NpgsqlConnection(connectionString);
+                await connection.OpenAsync(http.RequestAborted);
+                await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, http.RequestAborted);
+                await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction)) await readOnly.ExecuteNonQueryAsync(http.RequestAborted);
+                var current = await TargetSchemaFingerprint.Capture(connection, transaction, schema, table, http.RequestAborted);
+                if (current is null) return Results.Ok(new { status = "target_unavailable", checkedAtUtc = DateTimeOffset.UtcNow });
+                return Results.Ok(new { status = string.Equals(expected, current.Sha256, StringComparison.OrdinalIgnoreCase) ? "unchanged" : "changed", checkedAtUtc = DateTimeOffset.UtcNow });
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or KeyNotFoundException or IOException or UnauthorizedAccessException)
+            {
+                app.Logger.LogWarning("Target signature check unavailable: {ErrorType}", error.GetType().Name);
+                return Results.Conflict(new { error = "report_unavailable" });
+            }
+            catch (Exception error) when (error is NpgsqlException or ArgumentException or TimeoutException)
+            {
+                app.Logger.LogWarning("Target signature connection unavailable: {ErrorType}", error.GetType().Name);
+                return Results.Json(new { error = "target_unavailable" }, statusCode: 503);
+            }
+        });
+
         app.MapPost("/api/local/target/check-values", async (HttpContext http) =>
         {
             if (!IsLocal(http)) return Results.StatusCode(403);
@@ -273,7 +314,7 @@ public static class LocalCsvImport
                     if (!result.RootElement.GetProperty("ok").GetBoolean()) return Results.Conflict(new { error = result.RootElement.GetProperty("error").GetString() });
                     if (compareTarget)
                     {
-                        var comparison = await CompareTarget(connectionString, request.Schema, request.Table, primary!, mappings, result.RootElement, http.RequestAborted);
+                        var comparison = await CompareTarget(connectionString, request.Schema, request.Table, primary!, mappings, result.RootElement, request.CreateReport, http.RequestAborted);
                         if (request.CreateReport)
                         {
                             var sourceRejects = result.RootElement.GetProperty("keyCheck").GetProperty("sourceRejectedRows").GetInt32();
@@ -288,7 +329,7 @@ public static class LocalCsvImport
                                 configuration = new { columns = request.Columns, rejectThreshold = request.RejectThreshold.Value },
                                 mapping = mappings.Select(m => new { source = headers[m.Index], target = m.Name, type = m.Type }).ToArray(),
                                 values = new { invalidRows = result.RootElement.GetProperty("invalidRows").GetInt32(), errors = result.RootElement.GetProperty("errors").Clone() },
-                                key = result.RootElement.GetProperty("keyCheck").Clone(), comparison, targetChecks = comparison.TargetChecks,
+                                key = result.RootElement.GetProperty("keyCheck").Clone(), comparison, targetChecks = comparison.TargetChecks, targetSignature = comparison.TargetSignature,
                                 rejectionThreshold = new { limit = request.RejectThreshold.Value, detectedDistinct = rejected, sourceRejected = sourceRejects, targetConflicts = comparison.Conflicting, exceeded },
                                 findings = ClassifyFindings(comparison, result.RootElement, exceeded),
                                 limitations = new[] { "numeric_conversion_feasibility_only", "single_integer_primary_key_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
@@ -323,7 +364,7 @@ public static class LocalCsvImport
         });
     }
 
-    private static async Task<TargetComparison> CompareTarget(string connectionString, string schema, string table, string key, List<ValueMapping> mappings, JsonElement result, CancellationToken token)
+    private static async Task<TargetComparison> CompareTarget(string connectionString, string schema, string table, string key, List<ValueMapping> mappings, JsonElement result, bool captureSignature, CancellationToken token)
     {
         var candidates = result.GetProperty("candidates").EnumerateArray().Select(e => e.Clone()).ToArray();
         var keyPosition = mappings.FindIndex(mapping => mapping.Name == key);
@@ -337,6 +378,8 @@ public static class LocalCsvImport
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, token);
         await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction)) await readOnly.ExecuteNonQueryAsync(token);
         var targetChecks = await InspectTarget(connection, transaction, schema, table, mappings, token);
+        var targetSignature = captureSignature ? await TargetSchemaFingerprint.Capture(connection, transaction, schema, table, token) : null;
+        if (captureSignature && targetSignature is null) throw new InvalidOperationException("Target signature unavailable");
         foreach (var batch in candidates.Chunk(500))
         {
             var found = new Dictionary<long, object?[]>();
@@ -370,7 +413,7 @@ public static class LocalCsvImport
                 if (examples.Count < 50) examples.Add(new { logicalNumber = number, status });
             }
         }
-        return new TargetComparison(candidates.Length, result.GetProperty("recordCount").GetInt32() - candidates.Length, absent, conforming, conflicting, examples, targetChecks);
+        return new TargetComparison(candidates.Length, result.GetProperty("recordCount").GetInt32() - candidates.Length, absent, conforming, conflicting, examples, targetChecks, targetSignature);
     }
 
     private static async Task<TargetChecks> InspectTarget(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema, string table, List<ValueMapping> mappings, CancellationToken token)

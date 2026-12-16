@@ -127,12 +127,69 @@ def main():
             if 'Alice' in json.dumps(report) or 'Bob' in json.dumps(report):
                 raise RuntimeError('Le rapport contient des valeurs brutes')
             print('OK Rapport partiel lié à la source, au mapping et aux contrôles')
+            signature = report.get('targetSignature') or {}
+            if signature.get('version') != 1 or signature.get('algorithm') != 'sha256' or len(signature.get('sha256', '')) != 64:
+                raise RuntimeError('Empreinte de cible manquante ou incorrecte')
+            signature_path = '/api/local/reports/' + report['id'] + '/check-target'
+            def expect_signature(expected):
+                signature_status, signature_response = request(base, 'POST', signature_path)
+                if signature_status != 200 or signature_response.get('status') != expected:
+                    raise RuntimeError(f'Contrôle d’empreinte inattendu : HTTP {signature_status}, {signature_response}')
+            expect_signature('unchanged')
+            expect_signature('unchanged')
+            print('OK Empreinte de cible stable sans changement')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    'ALTER TABLE public.compare_fixture ADD COLUMN added text')
+            expect_signature('changed')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    'ALTER TABLE public.compare_fixture DROP COLUMN added')
+            expect_signature('unchanged')
+            print('OK Changement de colonne détecté ; état initial retrouvé')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    "ALTER TABLE public.compare_fixture ALTER COLUMN name SET DEFAULT 'New'")
+            expect_signature('changed')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    'ALTER TABLE public.compare_fixture ALTER COLUMN name DROP DEFAULT')
+            expect_signature('unchanged')
+            print('OK Changement de défaut détecté')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    'CREATE INDEX compare_name_idx ON public.compare_fixture(name)')
+            expect_signature('changed')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    'DROP INDEX public.compare_name_idx')
+            expect_signature('unchanged')
+            print('OK Changement d’index détecté')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    'ALTER TABLE public.compare_fixture RENAME TO compare_fixture_renamed')
+            expect_signature('target_unavailable')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    'ALTER TABLE public.compare_fixture_renamed RENAME TO compare_fixture')
+            expect_signature('unchanged')
+            print('OK Table introuvable signalée sans conclure à une cible inchangée')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    'REVOKE SELECT ON public.compare_fixture FROM compare_reader')
+            expect_signature('target_unavailable')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    'GRANT SELECT ON public.compare_fixture TO compare_reader')
+            expect_signature('unchanged')
+            print('OK Perte du droit de lecture signalée comme cible inaccessible')
             if report['configuration'] != {'columns': ['id', 'name'], 'rejectThreshold': 4}:
                 raise RuntimeError('Configuration du rapport incorrecte')
             status, restored = request(base, 'GET', '/api/local/reports/' + report['id'])
             if status != 200 or restored != report:
                 raise RuntimeError('Rapport enregistré différent du rapport généré')
             print('OK Configuration et rapport sauvegardés avec une référence')
+            legacy_id = str(uuid.uuid4())
+            legacy = dict(report)
+            legacy['id'] = legacy_id
+            legacy.pop('targetSignature')
+            legacy_dir = Path(temp) / 'reports' / legacy_id.replace('-', '')
+            legacy_dir.mkdir(parents=True)
+            (legacy_dir / 'report.json').write_text(json.dumps(legacy), encoding='utf-8')
+            legacy_status, legacy_response = request(base, 'POST', '/api/local/reports/' + legacy_id + '/check-target')
+            if legacy_status != 200 or legacy_response.get('status') != 'not_available':
+                raise RuntimeError('Rapport ancien sans empreinte mal traité')
+            print('OK Rapport ancien sans empreinte indiqué comme non vérifiable')
             print('OK Quatre rejets distincts atteignent le seuil sans le dépasser')
             for threshold, error_code in [(3, None), (7, 'invalid_reject_threshold'), (-1, 'invalid_reject_threshold'), (None, 'invalid_reject_threshold')]:
                 threshold_request = json.dumps({'sourceId': source['id'], 'schema': 'public', 'table': 'compare_fixture',

@@ -89,6 +89,8 @@
       <h2 id="report-title">Rapport de simulation partielle</h2>
       <p class="hint">Rapport historique conservé localement, sans écriture métier ni approbation. La cible peut avoir changé depuis sa génération.</p>
       <div id="report-content"></div>
+      <button id="check-target-signature" type="button">Vérifier la cible actuelle</button>
+      <p id="target-signature-status" class="status" role="status" aria-live="polite"></p>
       <button id="download-report" type="button">Télécharger le rapport JSON</button>
     </section>
     <p class="footnote">Première étape locale sur données synthétiques. La simulation et la migration ne sont pas encore disponibles.</p>
@@ -96,7 +98,7 @@
   <script>
     const form = document.getElementById('import-form'), status = document.getElementById('status'), submit = document.getElementById('submit');
     let activeSource = null, currentReport = null, navigationVersion = 0, reportsVersion = 0;
-    function clearReport() { currentReport = null; document.getElementById('report-section').hidden = true; document.getElementById('report-content').replaceChildren(); }
+    function clearReport() { currentReport = null; document.getElementById('report-section').hidden = true; document.getElementById('report-content').replaceChildren(); document.getElementById('target-signature-status').textContent = ''; }
     function showReport(report) {
       currentReport = report;
       const targetChecks = report.targetChecks;
@@ -106,6 +108,7 @@
         `Généré le ${new Date(report.generatedAtUtc).toLocaleString('fr-FR')}.`,
         `Source : ${report.source.id} · SHA-256 : ${report.source.sha256}`,
         `Cible : ${report.target.schema}.${report.target.table} · clé : ${report.target.primaryKey}`,
+        report.targetSignature ? `Empreinte partielle de la cible (v${report.targetSignature.version}) : ${report.targetSignature.sha256}` : 'Ce rapport ancien ne contient pas d’empreinte de cible.',
         `Mapping : ${report.mapping.map(item => `${item.source} → ${item.target} (${item.type})`).join(' ; ')}`,
         `${report.source.recordCount} ligne(s) lue(s) ; ${report.values.invalidRows} ligne(s) avec une valeur entière invalide.`,
         `Clé : ${report.key.invalidKeyRows} invalide(s), ${report.key.duplicateGroups} groupe(s) en double, ${report.key.duplicateRows} ligne(s) concernée(s).`,
@@ -131,6 +134,27 @@
       if (!currentReport) return;
       const url = URL.createObjectURL(new Blob([JSON.stringify(currentReport, null, 2)], { type: 'application/json' }));
       const link = document.createElement('a'); link.href = url; link.download = `synapsia-simulation-partielle-${currentReport.id}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    document.getElementById('check-target-signature').addEventListener('click', async event => {
+      if (!currentReport) return;
+      const reportId = currentReport.id, button = event.currentTarget, message = document.getElementById('target-signature-status');
+      button.disabled = true; message.className = 'status'; message.textContent = 'Vérification de la cible…';
+      try {
+        const response = await fetch('/api/local/reports/' + reportId + '/check-target', { method: 'POST' });
+        const data = await response.json();
+        if (!currentReport || currentReport.id !== reportId) return;
+        if (!response.ok) throw new Error(data.error === 'target_not_configured' ? 'La connexion à la cible n’est pas configurée.' : 'La vérification de la cible est indisponible.');
+        const messages = {
+          unchanged: 'Aucun changement détecté dans le périmètre de l’empreinte partielle. Les droits, les données et les changements ultérieurs restent à vérifier.',
+          changed: 'La cible a changé dans le périmètre contrôlé. Il faut revoir la configuration et générer un nouveau rapport.',
+          target_unavailable: 'La table est introuvable ou inaccessible avec le compte configuré.',
+          not_available: 'Ce rapport ne contient pas d’empreinte de cible. Générez un nouveau rapport pour effectuer ce contrôle.',
+          unsupported_version: 'La version de l’empreinte de ce rapport ne peut pas être vérifiée.'
+        };
+        message.textContent = messages[data.status] || 'La vérification n’a pas pu être établie.';
+        if (data.status !== 'unchanged') message.className = 'status error';
+      } catch (error) { if (currentReport && currentReport.id === reportId) { message.className = 'status error'; message.textContent = error.message; } }
+      finally { button.disabled = false; }
     });
     // BEGIN MAPPING CHECK
     function checkMapping(table, columns) {
