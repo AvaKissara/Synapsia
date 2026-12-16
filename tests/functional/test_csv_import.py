@@ -32,6 +32,7 @@ class CsvInspectionTests(unittest.TestCase):
             actual = json.loads(result.stdout)
             self.assertEqual(actual['keyCheck']['duplicateGroups'], 3)
             self.assertEqual(actual['keyCheck']['duplicateRows'], 24)
+            self.assertEqual(actual['keyCheck']['sourceRejectedRows'], 25)
             self.assertEqual(actual['keyCheck']['invalidKeyRows'], 1)
             self.assertEqual(actual['keyCheck']['groups'][0]['logicalNumbers'], [1, 22])
             self.assertEqual(actual['keyCheck']['groups'][2]['logicalNumbers'], [24, 25])

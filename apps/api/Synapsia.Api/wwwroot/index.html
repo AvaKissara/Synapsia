@@ -65,6 +65,9 @@
         <datalist id="target-columns"></datalist>
         <div class="table-wrap" style="margin-top:18px"><table><thead><tr><th scope="col">Colonne source</th><th scope="col">Colonne cible</th></tr></thead><tbody id="mapping-rows"></tbody></table></div>
         <p class="hint">Laissez vide pour ne pas mapper une colonne source. Chaque colonne cible doit être renseignée au plus une fois.</p>
+        <label for="reject-threshold">Seuil de lignes rejetées</label>
+        <input id="reject-threshold" type="number" min="0" step="1" value="0" required>
+        <p class="hint">Le seuil est dépassé uniquement si le nombre de lignes rejetées distinctes est supérieur à cette valeur.</p>
         <button type="submit">Enregistrer le brouillon</button>
         <button id="check-mapping" type="button">Vérifier le mapping</button>
         <button id="check-values" type="button">Vérifier les valeurs et la clé</button>
@@ -99,6 +102,7 @@
         `${report.source.recordCount} ligne(s) lue(s) ; ${report.values.invalidRows} ligne(s) avec une valeur entière invalide.`,
         `Clé : ${report.key.invalidKeyRows} invalide(s), ${report.key.duplicateGroups} groupe(s) en double, ${report.key.duplicateRows} ligne(s) concernée(s).`,
         `Cible : ${report.comparison.examined} ligne(s) comparée(s), ${report.comparison.excluded} exclue(s) ; ${report.comparison.absent} absente(s), ${report.comparison.conforming} conforme(s), ${report.comparison.conflicting} divergente(s).`,
+        `Seuil : ${report.rejectionThreshold.limit} ; ${report.rejectionThreshold.detectedDistinct} ligne(s) rejetée(s) distincte(s) constatée(s) dans les contrôles partiels. Seuil ${report.rejectionThreshold.exceeded ? 'dépassé' : 'non dépassé'}.`,
         `Droits sur la table : SELECT ${targetChecks.canSelect ? 'accordé' : 'non établi'} ; INSERT ${targetChecks.canInsert ? 'accordé' : 'non établi'}.`,
         `Colonnes obligatoires non mappées sans défaut : ${targetChecks.missingRequiredColumns.length} ; défauts à examiner : ${targetChecks.defaultsToReview.length} ; colonnes générées ou identités à examiner : ${targetChecks.generatedToReview.length}.`,
         'Les comptes d’erreurs et de doublons peuvent se recouper. La visibilité des lignes dépend du compte et la cible peut changer. Les droits INSERT sont aussi examinés sur les colonnes mappées ; les politiques de lignes, autres privilèges et contraintes restent à examiner.'
@@ -175,6 +179,8 @@
       let saved = null;
       try { saved = JSON.parse(localStorage.getItem('synapsia.mapping.v1.' + info.id)); } catch (_) { /* Browser storage is optional. */ }
       document.getElementById('target-table').value = typeof saved?.table === 'string' ? saved.table : '';
+      const thresholdInput = document.getElementById('reject-threshold'); thresholdInput.max = info.inspection.recordCount;
+      thresholdInput.value = Number.isInteger(saved?.rejectThreshold) && saved.rejectThreshold >= 0 && saved.rejectThreshold <= info.inspection.recordCount ? saved.rejectThreshold : 0;
       info.inspection.headers.forEach((name, index) => {
         const row = document.createElement('tr'), source = document.createElement('th'), target = document.createElement('td'), input = document.createElement('input');
         source.scope = 'row'; source.textContent = name; input.type = 'text'; input.maxLength = 255; input.setAttribute('aria-label', 'Colonne cible pour ' + name); input.setAttribute('list', 'target-columns'); input.style.width = '100%';
@@ -189,7 +195,9 @@
       const chosen = columns.filter(Boolean); mappingStatus.className = 'status error';
       if (!table || !chosen.length) { mappingStatus.textContent = 'Renseignez la table cible et au moins une colonne cible.'; return; }
       if (new Set(chosen).size !== chosen.length) { mappingStatus.textContent = 'Une colonne cible ne peut être utilisée qu’une fois.'; return; }
-      try { localStorage.setItem('synapsia.mapping.v1.' + activeSource.id, JSON.stringify({ table, columns })); mappingStatus.className = 'status'; mappingStatus.textContent = 'Brouillon enregistré dans ce navigateur. Compatibilité PostgreSQL non vérifiée.'; }
+      const rejectThreshold = document.getElementById('reject-threshold').valueAsNumber;
+      if (!Number.isInteger(rejectThreshold) || rejectThreshold < 0 || rejectThreshold > activeSource.inspection.recordCount) { mappingStatus.textContent = 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.'; return; }
+      try { localStorage.setItem('synapsia.mapping.v1.' + activeSource.id, JSON.stringify({ table, columns, rejectThreshold })); mappingStatus.className = 'status'; mappingStatus.textContent = 'Brouillon enregistré dans ce navigateur. Compatibilité PostgreSQL non vérifiée.'; }
       catch (_) { mappingStatus.textContent = 'Impossible d’enregistrer le brouillon dans ce navigateur.'; }
     });
     mappingForm.addEventListener('input', () => { clearReport(); document.getElementById('mapping-check-result').replaceChildren(); document.getElementById('value-check-result').replaceChildren(); });
@@ -201,12 +209,14 @@
       const sourceId = activeSource.id, selectedIndex = tableSelect.value, table = discoveredTables[Number(selectedIndex)];
       const tableText = document.getElementById('target-table').value.trim(), columns = Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim());
       if (tableText !== table.schema + '.' + table.name) { result.textContent = 'Sélectionnez à nouveau la table cible.'; return; }
-      const snapshot = JSON.stringify([tableText, columns]); result.textContent = compareTarget ? 'Comparaison en lecture avec la cible…' : 'Vérification de toutes les lignes…';
+      const rejectThreshold = createReport ? document.getElementById('reject-threshold').valueAsNumber : null;
+      if (createReport && (!Number.isInteger(rejectThreshold) || rejectThreshold < 0 || rejectThreshold > activeSource.inspection.recordCount)) { result.textContent = 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.'; return; }
+      const snapshot = JSON.stringify([tableText, columns, rejectThreshold]); result.textContent = compareTarget ? 'Comparaison en lecture avec la cible…' : 'Vérification de toutes les lignes…';
       try {
-        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId, schema: table.schema, table: table.name, columns, compareTarget, createReport }) });
+        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId, schema: table.schema, table: table.name, columns, compareTarget, createReport, rejectThreshold }) });
         const data = await response.json();
-        if (!response.ok) throw new Error(data.error === 'mapping_type_unavailable' ? 'Ce contrôle accepte uniquement les colonnes cibles text, integer et bigint existantes et non générées.' : data.error === 'source_integrity_failed' ? 'La source a été modifiée : importez une nouvelle version.' : data.error === 'invalid_mapping' ? 'Vérifiez les colonnes mappées et leurs doublons.' : data.error === 'primary_key_unmapped' ? 'La clé primaire doit être mappée avant comparaison.' : data.error === 'unsupported_primary_key' ? 'La comparaison nécessite une clé primaire simple integer ou bigint non différée.' : 'La vérification est indisponible.');
-        if (!activeSource || activeSource.id !== sourceId || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim())]) !== snapshot) { result.textContent = 'Le mapping a changé ; relancez la vérification.'; return; }
+        if (!response.ok) throw new Error(data.error === 'mapping_type_unavailable' ? 'Ce contrôle accepte uniquement les colonnes cibles text, integer et bigint existantes et non générées.' : data.error === 'source_integrity_failed' ? 'La source a été modifiée : importez une nouvelle version.' : data.error === 'invalid_mapping' ? 'Vérifiez les colonnes mappées et leurs doublons.' : data.error === 'invalid_reject_threshold' ? 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.' : data.error === 'primary_key_unmapped' ? 'La clé primaire doit être mappée avant comparaison.' : data.error === 'unsupported_primary_key' ? 'La comparaison nécessite une clé primaire simple integer ou bigint non différée.' : 'La vérification est indisponible.');
+        if (!activeSource || activeSource.id !== sourceId || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), createReport ? document.getElementById('reject-threshold').valueAsNumber : null]) !== snapshot) { result.textContent = 'Le mapping ou le seuil a changé ; relancez la vérification.'; return; }
         result.replaceChildren();
         if (createReport) { showReport(data.report); result.textContent = 'Rapport partiel généré ci-dessous.'; return; }
         if (compareTarget) {

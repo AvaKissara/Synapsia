@@ -24,6 +24,7 @@ def check(path, config):
         return {'ok': False, 'error': 'source_integrity_failed'}
     errors = []
     invalid_rows = 0
+    invalid_numbers = set()
     count = 0
     key_status = config.get('keyStatus', 'unsupported_primary_key')
     key_index = config.get('keyIndex', -1)
@@ -68,6 +69,7 @@ def check(path, config):
                 keys.setdefault(key_value, []).append(count)
         if reasons:
             invalid_rows += 1
+            invalid_numbers.add(count)
             if len(errors) < 50:
                 errors.append({'logicalNumber': count, 'reasons': reasons})
         elif config.get('compareTarget') and key_status == 'checked':
@@ -75,8 +77,10 @@ def check(path, config):
     key_check = {'status': key_status}
     if key_status == 'checked':
         duplicates = [numbers for numbers in keys.values() if len(numbers) > 1]
+        duplicate_numbers = {number for group in duplicates for number in group}
         key_check.update({'invalidKeyRows': invalid_keys, 'duplicateGroups': len(duplicates),
                           'duplicateRows': sum(len(numbers) for numbers in duplicates),
+                          'sourceRejectedRows': len(invalid_numbers | duplicate_numbers),
                           'groups': [{'logicalNumbers': numbers[:50], 'count': len(numbers)} for numbers in duplicates[:50]]})
     result = {'ok': True, 'recordCount': count, 'invalidRows': invalid_rows, 'errors': errors, 'keyCheck': key_check}
     if config.get('compareTarget') and key_status == 'checked':

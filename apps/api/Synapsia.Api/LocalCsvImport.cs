@@ -13,7 +13,7 @@ public static class LocalCsvImport
     private const long MaxFileBytes = 52_428_800;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private sealed record SourceInfo(Guid Id, string Sha256, long SizeBytes, string Delimiter, JsonElement Inspection);
-    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns, bool CompareTarget = false, bool CreateReport = false);
+    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns, bool CompareTarget = false, bool CreateReport = false, int? RejectThreshold = null);
     private sealed record ValueMapping(int Index, string Name, string Type);
     private sealed record TargetChecks(bool CanSelect, bool CanInsert, bool RowSecurityEnabled, bool RowSecurityActive,
         bool HasCheckConstraints, bool HasForeignKeys, bool HasAdditionalUniqueConstraints, bool HasUserTriggers, bool HasRewriteRules, bool IsPartition,
@@ -162,6 +162,8 @@ public static class LocalCsvImport
                 if (info is null || info.Id != request.SourceId) return Results.Conflict(new { error = "source_integrity_failed" });
                 var headers = info.Inspection.GetProperty("headers").EnumerateArray().Select(e => e.GetString() ?? "").ToArray();
                 if (headers.Length != request.Columns.Length) return Results.BadRequest(new { error = "invalid_mapping" });
+                if (request.CreateReport && (request.RejectThreshold is null || request.RejectThreshold < 0 || request.RejectThreshold > info.Inspection.GetProperty("recordCount").GetInt32()))
+                    return Results.UnprocessableEntity(new { error = "invalid_reject_threshold" });
                 var target = new Dictionary<string, (string Type, bool Generated, bool SinglePrimaryKey)>(StringComparer.Ordinal);
                 await using (var connection = new NpgsqlConnection(connectionString))
                 {
@@ -215,6 +217,10 @@ public static class LocalCsvImport
                         var comparison = await CompareTarget(connectionString, request.Schema, request.Table, primary!, mappings, result.RootElement, http.RequestAborted);
                         if (request.CreateReport)
                         {
+                            var sourceRejects = result.RootElement.GetProperty("keyCheck").GetProperty("sourceRejectedRows").GetInt32();
+                            if (comparison.Excluded != sourceRejects) throw new InvalidOperationException("Inconsistent rejected row accounting");
+                            var rejected = sourceRejects + comparison.Conflicting;
+                            var exceeded = rejected > request.RejectThreshold!.Value;
                             var report = new {
                                 version = 1, generatedAtUtc = DateTimeOffset.UtcNow, status = "partial",
                                 source = new { id = info.Id, sha256 = info.Sha256, delimiter = info.Delimiter, recordCount = result.RootElement.GetProperty("recordCount").GetInt32() },
@@ -222,7 +228,8 @@ public static class LocalCsvImport
                                 mapping = mappings.Select(m => new { source = headers[m.Index], target = m.Name, type = m.Type }).ToArray(),
                                 values = new { invalidRows = result.RootElement.GetProperty("invalidRows").GetInt32(), errors = result.RootElement.GetProperty("errors").Clone() },
                                 key = result.RootElement.GetProperty("keyCheck").Clone(), comparison, targetChecks = comparison.TargetChecks,
-                                findings = ClassifyFindings(comparison, result.RootElement),
+                                rejectionThreshold = new { limit = request.RejectThreshold.Value, detectedDistinct = rejected, sourceRejected = sourceRejects, targetConflicts = comparison.Conflicting, exceeded },
+                                findings = ClassifyFindings(comparison, result.RootElement, exceeded),
                                 limitations = new[] { "numeric_conversion_feasibility_only", "single_integer_primary_key_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
                             };
                             return Results.Ok(new { report });
@@ -334,10 +341,11 @@ public static class LocalCsvImport
         return new TargetChecks(select.Value, insert, rowSecurity, rowSecurityActive, checks, foreignKeys, unique, triggers, rules, partition, missing, defaults, generated, noInsert);
     }
 
-    private static object ClassifyFindings(TargetComparison comparison, JsonElement values)
+    private static object ClassifyFindings(TargetComparison comparison, JsonElement values, bool thresholdExceeded)
     {
         var checks = comparison.TargetChecks;
         var blocking = new List<ReportFinding>(); var review = new List<ReportFinding>();
+        if (thresholdExceeded) blocking.Add(new("reject_threshold_exceeded", "Les rejets distincts constatés dépassent le seuil configuré."));
         foreach (var name in checks.MissingRequiredColumns) blocking.Add(new("required_column_unmapped", $"La colonne obligatoire « {name} » n’est pas mappée et n’a pas de défaut."));
         foreach (var name in checks.MappedColumnsWithoutInsert) blocking.Add(new("mapped_column_insert_denied", $"Le compte ne dispose pas du droit INSERT sur la colonne mappée « {name} »."));
         if (checks.HasForeignKeys) blocking.Add(new("foreign_keys_out_of_scope", "La table possède des clés étrangères, exclues du périmètre MVP."));
@@ -349,10 +357,10 @@ public static class LocalCsvImport
         if (checks.HasCheckConstraints) review.Add(new("check_constraints_unverified", "Les contraintes CHECK présentes ne sont pas évaluées."));
         if (checks.HasAdditionalUniqueConstraints) review.Add(new("unique_constraints_unverified", "Les contraintes UNIQUE supplémentaires ne sont pas évaluées."));
         if (checks.RowSecurityEnabled) review.Add(new("row_security_unverified", "La sécurité des lignes et ses effets sur la visibilité et l’insertion doivent être examinés."));
-        if (values.GetProperty("invalidRows").GetInt32() > 0) review.Add(new("invalid_values", "Des valeurs entières sont invalides ; leur traitement et le seuil de rejets restent à déterminer."));
-        if (values.GetProperty("keyCheck").GetProperty("duplicateRows").GetInt32() > 0) review.Add(new("duplicate_keys", "Des clés sont dupliquées ; leur traitement et le seuil de rejets restent à déterminer."));
-        if (comparison.Conflicting > 0) review.Add(new("target_conflicts", "Des lignes divergent de la cible ; leur traitement et le seuil de rejets restent à déterminer."));
-        review.Add(new("simulation_incomplete", "La signature de la cible, les autres contraintes, les règles de migration et le seuil de rejets ne sont pas validés."));
+        if (values.GetProperty("invalidRows").GetInt32() > 0) review.Add(new("invalid_values", "Des valeurs entières sont invalides dans les contrôles effectués."));
+        if (values.GetProperty("keyCheck").GetProperty("duplicateRows").GetInt32() > 0) review.Add(new("duplicate_keys", "Des clés sont dupliquées dans la source."));
+        if (comparison.Conflicting > 0) review.Add(new("target_conflicts", "Des lignes divergent de la cible visible."));
+        review.Add(new("simulation_incomplete", "La signature de la cible, les autres contraintes et les règles de migration ne sont pas validées ; d’autres rejets peuvent apparaître."));
         return new { blocking, review };
     }
 

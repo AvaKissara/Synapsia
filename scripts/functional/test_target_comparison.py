@@ -112,7 +112,7 @@ def main():
                 raise RuntimeError('La réponse contient des valeurs brutes')
             print('OK Aucune valeur brute dans la réponse')
             report_request = json.dumps({'sourceId': source['id'], 'schema': 'public', 'table': 'compare_fixture',
-                                         'columns': ['id', 'name'], 'createReport': True}).encode()
+                                         'columns': ['id', 'name'], 'createReport': True, 'rejectThreshold': 4}).encode()
             status, response = request(base, 'POST', '/api/local/target/check-values', report_request, {'Content-Type': 'application/json'})
             if status != 200:
                 raise RuntimeError(f'Rapport refusé : HTTP {status}, {response}')
@@ -121,11 +121,25 @@ def main():
                     or report['target']['table'] != 'compare_fixture' or report['target']['primaryKey'] != 'id'
                     or report['mapping'] != [{'source': 'id', 'target': 'id', 'type': 'bigint'}, {'source': 'name', 'target': 'name', 'type': 'text'}]
                     or report['values']['invalidRows'] != 1 or report['key']['duplicateRows'] != 2
+                    or report['rejectionThreshold'] != {'limit': 4, 'detectedDistinct': 4, 'sourceRejected': 3, 'targetConflicts': 1, 'exceeded': False}
                     or any(report['comparison'].get(key) != value for key, value in expected.items())):
                 raise RuntimeError('Rapport incohérent avec la source, le mapping ou les contrôles')
             if 'Alice' in json.dumps(report) or 'Bob' in json.dumps(report):
                 raise RuntimeError('Le rapport contient des valeurs brutes')
             print('OK Rapport partiel lié à la source, au mapping et aux contrôles')
+            print('OK Quatre rejets distincts atteignent le seuil sans le dépasser')
+            for threshold, error_code in [(3, None), (7, 'invalid_reject_threshold'), (-1, 'invalid_reject_threshold'), (None, 'invalid_reject_threshold')]:
+                threshold_request = json.dumps({'sourceId': source['id'], 'schema': 'public', 'table': 'compare_fixture',
+                                                'columns': ['id', 'name'], 'createReport': True, 'rejectThreshold': threshold}).encode()
+                threshold_status, threshold_response = request(base, 'POST', '/api/local/target/check-values', threshold_request, {'Content-Type': 'application/json'})
+                if error_code:
+                    if threshold_status != 422 or threshold_response.get('error') != error_code:
+                        raise RuntimeError('Un seuil invalide a été accepté')
+                else:
+                    threshold_report = threshold_response.get('report', {})
+                    if threshold_status != 200 or not threshold_report['rejectionThreshold']['exceeded'] or 'reject_threshold_exceeded' not in [item['code'] for item in threshold_report['findings']['blocking']]:
+                        raise RuntimeError('Le dépassement du seuil n’a pas été signalé')
+            print('OK Seuil dépassé bloquant et seuils invalides refusés')
             checks = report['targetChecks']
             if not checks['canSelect'] or checks['canInsert'] or checks['missingRequiredColumns'] or checks['mappedColumnsWithoutInsert'] != ['id', 'name']:
                 raise RuntimeError('Droits ou colonnes obligatoires mal identifiés')
@@ -136,7 +150,7 @@ def main():
                 raise RuntimeError('Classement des constats incorrect')
             print('OK Droits manquants bloquants ; rejets et conflits à examiner')
             check_request = json.dumps({'sourceId': source['id'], 'schema': 'public', 'table': 'check_fixture',
-                                        'columns': ['id', 'name'], 'createReport': True}).encode()
+                                        'columns': ['id', 'name'], 'createReport': True, 'rejectThreshold': 3}).encode()
             status, response = request(base, 'POST', '/api/local/target/check-values', check_request, {'Content-Type': 'application/json'})
             if status != 200:
                 raise RuntimeError(f'Contrôle de la cible refusé : HTTP {status}, {response}')
