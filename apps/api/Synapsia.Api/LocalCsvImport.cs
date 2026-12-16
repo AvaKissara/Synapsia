@@ -17,8 +17,9 @@ public static class LocalCsvImport
     private sealed record ValueMapping(int Index, string Name, string Type);
     private sealed record TargetChecks(bool CanSelect, bool CanInsert, bool RowSecurityEnabled, bool RowSecurityActive,
         bool HasCheckConstraints, bool HasForeignKeys, bool HasAdditionalUniqueConstraints, bool HasUserTriggers, bool HasRewriteRules, bool IsPartition,
-        List<string> MissingRequiredColumns, List<string> DefaultsToReview, List<string> GeneratedToReview);
+        List<string> MissingRequiredColumns, List<string> DefaultsToReview, List<string> GeneratedToReview, List<string> MappedColumnsWithoutInsert);
     private sealed record TargetComparison(int Examined, int Excluded, int Absent, int Conforming, int Conflicting, List<object> Examples, TargetChecks TargetChecks);
+    private sealed record ReportFinding(string Code, string Message);
     private sealed class InspectorUnavailableException(string reason) : Exception(reason);
 
     public static void Map(WebApplication app)
@@ -221,7 +222,8 @@ public static class LocalCsvImport
                                 mapping = mappings.Select(m => new { source = headers[m.Index], target = m.Name, type = m.Type }).ToArray(),
                                 values = new { invalidRows = result.RootElement.GetProperty("invalidRows").GetInt32(), errors = result.RootElement.GetProperty("errors").Clone() },
                                 key = result.RootElement.GetProperty("keyCheck").Clone(), comparison, targetChecks = comparison.TargetChecks,
-                                limitations = new[] { "numeric_conversion_feasibility_only", "single_integer_primary_key_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "table_level_privileges_only", "no_approval_or_migration" }
+                                findings = ClassifyFindings(comparison, result.RootElement),
+                                limitations = new[] { "numeric_conversion_feasibility_only", "single_integer_primary_key_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
                             };
                             return Results.Ok(new { report });
                         }
@@ -299,7 +301,8 @@ public static class LocalCsvImport
                    EXISTS (SELECT 1 FROM pg_catalog.pg_constraint x WHERE x.conrelid = c.oid AND x.contype = 'u'),
                    EXISTS (SELECT 1 FROM pg_catalog.pg_trigger x WHERE x.tgrelid = c.oid AND NOT x.tgisinternal),
                    EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite x WHERE x.ev_class = c.oid AND x.rulename <> '_RETURN'),
-                   a.attname, a.attnotnull, a.atthasdef, a.attgenerated <> '' OR a.attidentity <> ''
+                   a.attname, a.attnotnull, a.atthasdef, a.attgenerated <> '' OR a.attidentity <> '',
+                   pg_catalog.has_column_privilege(c.oid, a.attnum, 'INSERT')
             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
             WHERE n.nspname = @schema AND c.relname = @table AND c.relkind = 'r'
@@ -312,19 +315,45 @@ public static class LocalCsvImport
         await using var reader = await command.ExecuteReaderAsync(token);
         bool? select = null; bool insert = false, rowSecurity = false, rowSecurityActive = false, partition = false;
         bool checks = false, foreignKeys = false, unique = false, triggers = false, rules = false;
-        var missing = new List<string>(); var defaults = new List<string>(); var generated = new List<string>();
+        var missing = new List<string>(); var defaults = new List<string>(); var generated = new List<string>(); var noInsert = new List<string>();
         while (await reader.ReadAsync(token))
         {
             select = reader.GetBoolean(0); insert = reader.GetBoolean(1); rowSecurity = reader.GetBoolean(2); rowSecurityActive = reader.GetBoolean(3); partition = reader.GetBoolean(4);
             checks = reader.GetBoolean(5); foreignKeys = reader.GetBoolean(6); unique = reader.GetBoolean(7); triggers = reader.GetBoolean(8); rules = reader.GetBoolean(9);
             var name = reader.GetString(10); var notNull = reader.GetBoolean(11); var hasDefault = reader.GetBoolean(12); var isGenerated = reader.GetBoolean(13);
-            if (mappings.Any(mapping => string.Equals(mapping.Name, name, StringComparison.Ordinal))) continue;
+            if (mappings.Any(mapping => string.Equals(mapping.Name, name, StringComparison.Ordinal)))
+            {
+                if (!reader.GetBoolean(14)) noInsert.Add(name);
+                continue;
+            }
             if (isGenerated) generated.Add(name);
             else if (hasDefault) defaults.Add(name);
             else if (notNull) missing.Add(name);
         }
         if (select is null) throw new InvalidOperationException("Target metadata unavailable");
-        return new TargetChecks(select.Value, insert, rowSecurity, rowSecurityActive, checks, foreignKeys, unique, triggers, rules, partition, missing, defaults, generated);
+        return new TargetChecks(select.Value, insert, rowSecurity, rowSecurityActive, checks, foreignKeys, unique, triggers, rules, partition, missing, defaults, generated, noInsert);
+    }
+
+    private static object ClassifyFindings(TargetComparison comparison, JsonElement values)
+    {
+        var checks = comparison.TargetChecks;
+        var blocking = new List<ReportFinding>(); var review = new List<ReportFinding>();
+        foreach (var name in checks.MissingRequiredColumns) blocking.Add(new("required_column_unmapped", $"La colonne obligatoire « {name} » n’est pas mappée et n’a pas de défaut."));
+        foreach (var name in checks.MappedColumnsWithoutInsert) blocking.Add(new("mapped_column_insert_denied", $"Le compte ne dispose pas du droit INSERT sur la colonne mappée « {name} »."));
+        if (checks.HasForeignKeys) blocking.Add(new("foreign_keys_out_of_scope", "La table possède des clés étrangères, exclues du périmètre MVP."));
+        if (checks.HasUserTriggers) blocking.Add(new("user_triggers_out_of_scope", "La table possède des déclencheurs utilisateur, exclus du périmètre MVP."));
+        if (checks.HasRewriteRules) blocking.Add(new("rewrite_rules_out_of_scope", "La table possède des règles de réécriture, exclues du périmètre MVP."));
+        if (checks.IsPartition) blocking.Add(new("partition_out_of_scope", "La table est une partition, exclue du périmètre MVP."));
+        foreach (var name in checks.DefaultsToReview) review.Add(new("default_unverified", $"Le défaut de la colonne non mappée « {name} » doit être examiné."));
+        foreach (var name in checks.GeneratedToReview) review.Add(new("generation_unverified", $"La génération ou l’identité de « {name} » doit être examinée."));
+        if (checks.HasCheckConstraints) review.Add(new("check_constraints_unverified", "Les contraintes CHECK présentes ne sont pas évaluées."));
+        if (checks.HasAdditionalUniqueConstraints) review.Add(new("unique_constraints_unverified", "Les contraintes UNIQUE supplémentaires ne sont pas évaluées."));
+        if (checks.RowSecurityEnabled) review.Add(new("row_security_unverified", "La sécurité des lignes et ses effets sur la visibilité et l’insertion doivent être examinés."));
+        if (values.GetProperty("invalidRows").GetInt32() > 0) review.Add(new("invalid_values", "Des valeurs entières sont invalides ; leur traitement et le seuil de rejets restent à déterminer."));
+        if (values.GetProperty("keyCheck").GetProperty("duplicateRows").GetInt32() > 0) review.Add(new("duplicate_keys", "Des clés sont dupliquées ; leur traitement et le seuil de rejets restent à déterminer."));
+        if (comparison.Conflicting > 0) review.Add(new("target_conflicts", "Des lignes divergent de la cible ; leur traitement et le seuil de rejets restent à déterminer."));
+        review.Add(new("simulation_incomplete", "La signature de la cible, les autres contraintes, les règles de migration et le seuil de rejets ne sont pas validés."));
+        return new { blocking, review };
     }
 
     private static string? FindRepositoryRoot(string start)

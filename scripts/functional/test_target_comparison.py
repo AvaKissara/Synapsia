@@ -60,6 +60,7 @@ def main():
             ALTER TABLE public.check_fixture ENABLE ROW LEVEL SECURITY;
             CREATE POLICY fixture_read ON public.check_fixture FOR SELECT USING (true);
             GRANT SELECT ON public.check_fixture TO compare_reader;
+            GRANT INSERT (id, name) ON public.check_fixture TO compare_reader;
         """
         command('docker', 'exec', '-i', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c', sql)
         port = command('docker', 'inspect', '--format', '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}', container)
@@ -126,22 +127,36 @@ def main():
                 raise RuntimeError('Le rapport contient des valeurs brutes')
             print('OK Rapport partiel lié à la source, au mapping et aux contrôles')
             checks = report['targetChecks']
-            if not checks['canSelect'] or checks['canInsert'] or checks['missingRequiredColumns']:
+            if not checks['canSelect'] or checks['canInsert'] or checks['missingRequiredColumns'] or checks['mappedColumnsWithoutInsert'] != ['id', 'name']:
                 raise RuntimeError('Droits ou colonnes obligatoires mal identifiés')
             print('OK Droits de lecture et absence de droit INSERT constatés')
+            blocking = [item['code'] for item in report['findings']['blocking']]
+            review = [item['code'] for item in report['findings']['review']]
+            if blocking.count('mapped_column_insert_denied') != 2 or not {'invalid_values', 'duplicate_keys', 'target_conflicts', 'simulation_incomplete'} <= set(review):
+                raise RuntimeError('Classement des constats incorrect')
+            print('OK Droits manquants bloquants ; rejets et conflits à examiner')
             check_request = json.dumps({'sourceId': source['id'], 'schema': 'public', 'table': 'check_fixture',
                                         'columns': ['id', 'name'], 'createReport': True}).encode()
             status, response = request(base, 'POST', '/api/local/target/check-values', check_request, {'Content-Type': 'application/json'})
             if status != 200:
                 raise RuntimeError(f'Contrôle de la cible refusé : HTTP {status}, {response}')
-            checks = response['report']['targetChecks']
+            check_report = response['report']
+            checks = check_report['targetChecks']
             flags = ['hasCheckConstraints', 'hasForeignKeys', 'hasAdditionalUniqueConstraints', 'hasUserTriggers', 'rowSecurityEnabled', 'rowSecurityActive']
             if (not all(checks[flag] for flag in flags) or checks['canInsert']
                     or checks['missingRequiredColumns'] != ['required'] or checks['defaultsToReview'] != ['defaulted']
-                    or checks['generatedToReview'] != ['generated']):
+                    or checks['generatedToReview'] != ['generated'] or checks['mappedColumnsWithoutInsert']):
                 raise RuntimeError(f'Constats de la cible incorrects : {checks}')
             print('OK Colonne obligatoire, défaut et génération à examiner')
             print('OK Contraintes, déclencheur et sécurité des lignes signalés')
+            blocking = [item['code'] for item in check_report['findings']['blocking']]
+            review = [item['code'] for item in check_report['findings']['review']]
+            if not {'required_column_unmapped', 'foreign_keys_out_of_scope', 'user_triggers_out_of_scope'} <= set(blocking):
+                raise RuntimeError('Points bloquants de la cible manquants')
+            if 'mapped_column_insert_denied' in blocking or not {'default_unverified', 'generation_unverified', 'check_constraints_unverified', 'unique_constraints_unverified', 'row_security_unverified'} <= set(review):
+                raise RuntimeError('Droits par colonne ou éléments à vérifier mal classés')
+            print('OK Droits INSERT par colonne reconnus malgré l’absence de droit sur toute la table')
+            print('OK Points bloquants et éléments à vérifier distingués')
             final = command('docker', 'exec', container, 'psql', '-X', '-A', '-t', '-U', 'postgres', '-c',
                             "SELECT string_agg(id::text || ':' || name, ',' ORDER BY id) FROM public.compare_fixture")
             if final != '1:Alice,2:Autre':

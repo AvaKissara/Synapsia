@@ -33,6 +33,8 @@ Le bouton **Vérifier les valeurs et la clé** lit toute la source après contr�
 
 Le rapport constate aussi les droits `SELECT` et `INSERT` accordés à l'échelle de la table, les colonnes obligatoires non alimentées et les colonnes non mappées ayant un défaut ou une génération à examiner. Il signale les contraintes `CHECK`, clés étrangères, contraintes `UNIQUE` supplémentaires, déclencheurs utilisateur, règles de réécriture, partitions et sécurité des lignes détectés. Ces constats portent sur les métadonnées visibles au moment de la comparaison ; ils ne vérifient ni les effets des contraintes et défauts, ni tous les index, privilèges, politiques ou changements ultérieurs. Un droit `INSERT` constaté ne constitue pas une autorisation de migration.
 
+Le rapport classe comme bloquants les colonnes obligatoires sans alimentation ni défaut, l'absence de droit `INSERT` sur une colonne mappée et les structures exclues du MVP détectées (clés étrangères, déclencheurs utilisateur, règles et partitions). Les défauts, colonnes générées, contraintes `CHECK` et `UNIQUE`, politiques de lignes, rejets et conflits sont à examiner. Un droit `INSERT` peut être accordé par colonne même sans droit sur toute la table ; les colonnes mappées sont donc vérifiées individuellement. Les rejets et conflits ne sont pas automatiquement déclarés bloquants, car le seuil n'est pas encore défini. L'absence de blocage détecté ne constitue pas une autorisation de migration.
+
 Pour tester les trois résultats avec une cible jetable indépendante des services Compose :
 
 ```bash
