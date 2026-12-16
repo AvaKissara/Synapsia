@@ -223,6 +223,14 @@ class LocalImportTests(unittest.TestCase):
         status, _ = self.request("GET", "/api/local/target/tables", headers={"Origin": "https://example.com"})
         self.assertEqual(status, 403)
 
+    def test_unknown_report_and_cross_origin(self):
+        path = '/api/local/reports/11111111-1111-1111-1111-111111111111'
+        status, body = self.request('GET', path)
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(body)['error'], 'report_not_found')
+        status, _ = self.request('GET', path, headers={'Origin': 'https://example.com'})
+        self.assertEqual(status, 403)
+
 
 if __name__ == "__main__":
     unittest.main()

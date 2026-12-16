@@ -138,6 +138,25 @@ public static class LocalCsvImport
             }
         });
 
+        app.MapGet("/api/local/reports/{id:guid}", async (Guid id, HttpContext http) =>
+        {
+            if (!IsLocal(http)) return Results.StatusCode(403);
+            var path = Path.Combine(root, "reports", id.ToString("N"), "report.json");
+            try
+            {
+                if (!File.Exists(path)) return Results.NotFound(new { error = "report_not_found" });
+                using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path, http.RequestAborted));
+                if (!document.RootElement.TryGetProperty("id", out var identifier) || !identifier.TryGetGuid(out var found) || found != id)
+                    return Results.Conflict(new { error = "report_unavailable" });
+                return Results.Ok(document.RootElement.Clone());
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+            {
+                app.Logger.LogWarning("Local report unavailable: {ErrorType}", error.GetType().Name);
+                return Results.Conflict(new { error = "report_unavailable" });
+            }
+        });
+
         app.MapPost("/api/local/target/check-values", async (HttpContext http) =>
         {
             if (!IsLocal(http)) return Results.StatusCode(403);
@@ -221,10 +240,12 @@ public static class LocalCsvImport
                             if (comparison.Excluded != sourceRejects) throw new InvalidOperationException("Inconsistent rejected row accounting");
                             var rejected = sourceRejects + comparison.Conflicting;
                             var exceeded = rejected > request.RejectThreshold!.Value;
+                            var reportId = Guid.NewGuid();
                             var report = new {
-                                version = 1, generatedAtUtc = DateTimeOffset.UtcNow, status = "partial",
+                                id = reportId, version = 1, generatedAtUtc = DateTimeOffset.UtcNow, status = "partial",
                                 source = new { id = info.Id, sha256 = info.Sha256, delimiter = info.Delimiter, recordCount = result.RootElement.GetProperty("recordCount").GetInt32() },
                                 target = new { schema = request.Schema, table = request.Table, primaryKey = primary },
+                                configuration = new { columns = request.Columns, rejectThreshold = request.RejectThreshold.Value },
                                 mapping = mappings.Select(m => new { source = headers[m.Index], target = m.Name, type = m.Type }).ToArray(),
                                 values = new { invalidRows = result.RootElement.GetProperty("invalidRows").GetInt32(), errors = result.RootElement.GetProperty("errors").Clone() },
                                 key = result.RootElement.GetProperty("keyCheck").Clone(), comparison, targetChecks = comparison.TargetChecks,
@@ -232,6 +253,20 @@ public static class LocalCsvImport
                                 findings = ClassifyFindings(comparison, result.RootElement, exceeded),
                                 limitations = new[] { "numeric_conversion_feasibility_only", "single_integer_primary_key_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
                             };
+                            var reportsRoot = Path.Combine(root, "reports");
+                            var staging = Path.Combine(reportsRoot, reportId.ToString("N") + ".pending");
+                            var published = Path.Combine(reportsRoot, reportId.ToString("N"));
+                            try
+                            {
+                                Directory.CreateDirectory(staging);
+                                await using (var file = new FileStream(Path.Combine(staging, "report.json"), FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.Asynchronous))
+                                {
+                                    await JsonSerializer.SerializeAsync(file, report, JsonOptions, http.RequestAborted);
+                                    await file.FlushAsync(http.RequestAborted);
+                                }
+                                Directory.Move(staging, published);
+                            }
+                            finally { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); }
                             return Results.Ok(new { report });
                         }
                         return Results.Ok(new { comparison });

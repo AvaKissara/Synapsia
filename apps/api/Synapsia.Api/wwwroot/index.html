@@ -80,7 +80,7 @@
     </section>
     <section id="report-section" class="card" style="margin-top:20px" hidden aria-labelledby="report-title">
       <h2 id="report-title">Rapport de simulation partielle</h2>
-      <p class="hint">Résultat ponctuel, sans écriture ni approbation. Les contraintes ne sont pas toutes validées et ce rapport ne permet pas de lancer une migration.</p>
+      <p class="hint">Rapport historique conservé localement, sans écriture métier ni approbation. La cible peut avoir changé depuis sa génération.</p>
       <div id="report-content"></div>
       <button id="download-report" type="button">Télécharger le rapport JSON</button>
     </section>
@@ -95,6 +95,7 @@
       const targetChecks = report.targetChecks;
       const content = document.getElementById('report-content'); content.replaceChildren();
       const lines = [
+        `Référence du rapport : ${report.id}`,
         `Généré le ${new Date(report.generatedAtUtc).toLocaleString('fr-FR')}.`,
         `Source : ${report.source.id} · SHA-256 : ${report.source.sha256}`,
         `Cible : ${report.target.schema}.${report.target.table} · clé : ${report.target.primaryKey}`,
@@ -122,7 +123,7 @@
     document.getElementById('download-report').addEventListener('click', () => {
       if (!currentReport) return;
       const url = URL.createObjectURL(new Blob([JSON.stringify(currentReport, null, 2)], { type: 'application/json' }));
-      const link = document.createElement('a'); link.href = url; link.download = `synapsia-simulation-partielle-${currentReport.source.id}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const link = document.createElement('a'); link.href = url; link.download = `synapsia-simulation-partielle-${currentReport.id}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
     // BEGIN MAPPING CHECK
     function checkMapping(table, columns) {
@@ -218,7 +219,7 @@
         if (!response.ok) throw new Error(data.error === 'mapping_type_unavailable' ? 'Ce contrôle accepte uniquement les colonnes cibles text, integer et bigint existantes et non générées.' : data.error === 'source_integrity_failed' ? 'La source a été modifiée : importez une nouvelle version.' : data.error === 'invalid_mapping' ? 'Vérifiez les colonnes mappées et leurs doublons.' : data.error === 'invalid_reject_threshold' ? 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.' : data.error === 'primary_key_unmapped' ? 'La clé primaire doit être mappée avant comparaison.' : data.error === 'unsupported_primary_key' ? 'La comparaison nécessite une clé primaire simple integer ou bigint non différée.' : 'La vérification est indisponible.');
         if (!activeSource || activeSource.id !== sourceId || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), createReport ? document.getElementById('reject-threshold').valueAsNumber : null]) !== snapshot) { result.textContent = 'Le mapping ou le seuil a changé ; relancez la vérification.'; return; }
         result.replaceChildren();
-        if (createReport) { showReport(data.report); result.textContent = 'Rapport partiel généré ci-dessous.'; return; }
+        if (createReport) { showReport(data.report); location.hash = 'rapport-' + data.report.id; result.textContent = 'Rapport partiel enregistré et affiché ci-dessous.'; return; }
         if (compareTarget) {
           const c = data.comparison, summary = document.createElement('p'); summary.textContent = `${c.examined} ligne(s) comparée(s) : ${c.absent} absente(s), ${c.conforming} conforme(s), ${c.conflicting} divergente(s). ${c.excluded} ligne(s) exclue(s) pour valeur invalide ou clé dupliquée.`; result.append(summary);
           if (c.examples.length) { const list = document.createElement('ul'), labels = { absent: 'absente', conforming: 'présente et conforme', conflicting: 'présente et divergente' }; for (const example of c.examples) { const item = document.createElement('li'); item.textContent = `Ligne ${example.logicalNumber} : ${labels[example.status]}`; list.append(item); } result.append(list); }
@@ -284,7 +285,21 @@
       try { const info = await readResponse(await fetch('/api/local/sources', { method: 'POST', body: new FormData(form) })); show(info); location.hash = info.id; status.textContent = 'Fichier importé.'; }
       catch (error) { status.className = 'status error'; status.textContent = error.message; } finally { submit.disabled = false; }
     });
-    if (/^#[0-9a-f-]{36}$/i.test(location.hash)) { status.textContent = 'Vérification de la version enregistrée…'; fetch('/api/local/sources/' + location.hash.slice(1)).then(readResponse).then(info => { show(info); status.textContent = 'Version retrouvée.'; }).catch(error => { status.className = 'status error'; status.textContent = error.message; }); }
+    if (/^#rapport-[0-9a-f-]{36}$/i.test(location.hash)) {
+      status.textContent = 'Recherche du rapport enregistré…';
+      fetch('/api/local/reports/' + location.hash.slice(9)).then(readResponse).then(async report => {
+        showReport(report);
+        try {
+          const info = await readResponse(await fetch('/api/local/sources/' + report.source.id));
+          if (info.sha256 !== report.source.sha256 || !Array.isArray(report.configuration.columns) || report.configuration.columns.length !== info.inspection.headers.length) throw new Error('La source ne correspond plus au rapport ; la configuration ne peut pas être restaurée.');
+          show(info);
+          document.getElementById('target-table').value = report.target.schema + '.' + report.target.table;
+          Array.from(mappingRows.querySelectorAll('input')).forEach((input, index) => { input.value = report.configuration.columns[index]; });
+          document.getElementById('reject-threshold').value = report.configuration.rejectThreshold;
+          showReport(report); status.textContent = 'Rapport et configuration retrouvés. Rechargez et sélectionnez la table pour refaire les contrôles.';
+        } catch (error) { showReport(report); status.className = 'status error'; status.textContent = 'Rapport retrouvé, mais source indisponible ou différente : ' + error.message; }
+      }).catch(error => { status.className = 'status error'; status.textContent = error.message; });
+    } else if (/^#[0-9a-f-]{36}$/i.test(location.hash)) { status.textContent = 'Vérification de la version enregistrée…'; fetch('/api/local/sources/' + location.hash.slice(1)).then(readResponse).then(info => { show(info); status.textContent = 'Version retrouvée.'; }).catch(error => { status.className = 'status error'; status.textContent = error.message; }); }
   </script>
 </body>
 </html>

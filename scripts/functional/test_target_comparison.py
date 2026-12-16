@@ -127,6 +127,12 @@ def main():
             if 'Alice' in json.dumps(report) or 'Bob' in json.dumps(report):
                 raise RuntimeError('Le rapport contient des valeurs brutes')
             print('OK Rapport partiel lié à la source, au mapping et aux contrôles')
+            if report['configuration'] != {'columns': ['id', 'name'], 'rejectThreshold': 4}:
+                raise RuntimeError('Configuration du rapport incorrecte')
+            status, restored = request(base, 'GET', '/api/local/reports/' + report['id'])
+            if status != 200 or restored != report:
+                raise RuntimeError('Rapport enregistré différent du rapport généré')
+            print('OK Configuration et rapport sauvegardés avec une référence')
             print('OK Quatre rejets distincts atteignent le seuil sans le dépasser')
             for threshold, error_code in [(3, None), (7, 'invalid_reject_threshold'), (-1, 'invalid_reject_threshold'), (None, 'invalid_reject_threshold')]:
                 threshold_request = json.dumps({'sourceId': source['id'], 'schema': 'public', 'table': 'compare_fixture',
@@ -176,6 +182,35 @@ def main():
             if final != '1:Alice,2:Autre':
                 raise RuntimeError('La cible de test a changé')
             print('OK La cible synthétique reste inchangée')
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            process = subprocess.Popen(['dotnet', 'run', '--no-build', '--project', str(API), '--urls', base], cwd=ROOT, env=environment,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(150):
+                if process.poll() is not None:
+                    raise RuntimeError('L’API de test s’est arrêtée au redémarrage')
+                try:
+                    with urllib.request.urlopen(base + '/health/live', timeout=1):
+                        break
+                except (OSError, urllib.error.URLError):
+                    time.sleep(.1)
+            else:
+                raise RuntimeError('L’API de test ne répond pas après redémarrage')
+            status, restored = request(base, 'GET', '/api/local/reports/' + report['id'])
+            if status != 200 or restored != report:
+                raise RuntimeError('Le rapport ne survit pas au redémarrage')
+            print('OK Rapport et configuration retrouvés après redémarrage')
+            source_path = Path(temp) / source['id'].replace('-', '') / 'source.csv'
+            source_path.write_bytes(csv.replace(b'Alice', b'ALICE'))
+            status, _ = request(base, 'GET', '/api/local/sources/' + source['id'])
+            report_status, restored = request(base, 'GET', '/api/local/reports/' + report['id'])
+            if status != 409 or report_status != 200 or restored != report:
+                raise RuntimeError('Historique ou contrôle de source altérée incorrect')
+            print('OK Source altérée refusée ; rapport historique conservé')
             process.terminate()
             try:
                 process.wait(timeout=10)
