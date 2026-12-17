@@ -20,6 +20,28 @@ API = ROOT / "apps" / "api" / "Synapsia.Api" / "Synapsia.Api.csproj"
 
 
 class CsvInspectionTests(unittest.TestCase):
+    def test_explicit_unicode_case_transform_before_key_checks(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = 'code;label\n Straße ;ÄBC\nSTRASSE;abc\né;É\ne\u0301;E\u0301\n'.encode('utf-8')
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ';', 'headers': ['code', 'label'],
+                      'columns': [{'index': 0, 'name': 'code', 'type': 'text', 'transform': 'trim_upper'},
+                                  {'index': 1, 'name': 'label', 'type': 'text', 'transform': 'lower'}],
+                      'keyStatus': 'checked', 'keyIndex': 0, 'compareTarget': True, 'preview': True}
+            def run():
+                result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+                return json.loads(result.stdout)
+            result = run()
+            self.assertEqual(result['keyCheck']['groups'][0]['logicalNumbers'], [1, 2])
+            self.assertEqual([item['key'] for item in result['candidates']], ['É', 'E\u0301'])
+            self.assertEqual(result['preview'][0]['fields'][0]['after'], 'STRASSE')
+            self.assertEqual(result['preview'][0]['fields'][1]['after'], 'äbc')
+            config['columns'][1]['type'] = 'bigint'
+            self.assertEqual(run()['error'], 'invalid_mapping')
+            self.assertEqual(path.read_bytes(), data)
+
     def test_explicit_empty_to_null_and_trim_order(self):
         script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
         with tempfile.TemporaryDirectory() as temp:

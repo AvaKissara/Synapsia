@@ -557,6 +557,32 @@ def main():
             if null_status != 422 or null_result.get('error') != 'null_transform_incompatible':
                 raise RuntimeError('Transformation NULL acceptée sur une colonne obligatoire')
             print('OK Vide, espaces et NULL distingués dans la comparaison cible')
+            case_csv = 'code;label\n É ;NFC\né;autre\n OTHER ;ancien\n'.encode('utf-8')
+            case_body = (f'--{boundary}\r\nContent-Disposition: form-data; name="delimiter"\r\n\r\n;\r\n'
+                         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="case.csv"\r\n'
+                         'Content-Type: text/csv\r\n\r\n').encode() + case_csv + f'\r\n--{boundary}--\r\n'.encode()
+            case_status, case_source = request(base, 'POST', '/api/local/sources', case_body, {'Content-Type': 'multipart/form-data; boundary=' + boundary})
+            if case_status != 201:
+                raise RuntimeError('Import du scénario de casse refusé')
+            case_revision_data = {'sourceId': case_source['id'], 'sourceSha256': case_source['sha256'], 'schema': 'public', 'table': 'text_key_fixture',
+                                  'columns': ['code', 'label'], 'transforms': ['trim_lower', 'none'], 'rejectThreshold': 2}
+            case_status, case_revision = request(base, 'POST', '/api/local/revisions', json.dumps(case_revision_data).encode(), {'Content-Type': 'application/json'})
+            if case_status != 201:
+                raise RuntimeError('Révision avec casse refusée')
+            case_check = {'sourceId': case_source['id'], 'schema': 'public', 'table': 'text_key_fixture', 'columns': ['code', 'label'],
+                          'transforms': ['trim_lower', 'none'], 'createReport': True, 'rejectThreshold': 2, 'revisionId': case_revision['id']}
+            case_status, case_result = request(base, 'POST', '/api/local/target/check-values', json.dumps(case_check).encode(), {'Content-Type': 'application/json'})
+            if case_status != 200:
+                raise RuntimeError(f'Simulation avec casse refusée : HTTP {case_status}, {case_result}')
+            case_report = case_result['report']
+            if (case_report['key']['duplicateRows'] != 2 or case_report['comparison']['conforming'] != 1
+                    or case_report['comparison']['excluded'] != 2 or case_report['configuration']['transforms'] != ['trim_lower', 'none']):
+                raise RuntimeError('Résultat de casse ou doublons transformés incorrect')
+            case_check.update({'transforms': ['trim_upper', 'none']})
+            case_status, _ = request(base, 'POST', '/api/local/target/check-values', json.dumps(case_check).encode(), {'Content-Type': 'application/json'})
+            if case_status != 409:
+                raise RuntimeError('Changement de casse accepté dans une révision figée')
+            print('OK Casse Unicode explicite, doublons et comparaison sous révision figée')
             final = command('docker', 'exec', container, 'psql', '-X', '-A', '-t', '-U', 'postgres', '-c',
                             "SELECT string_agg(id::text || ':' || name, ',' ORDER BY id) FROM public.compare_fixture")
             if final != '1:Alice,2:Autre':

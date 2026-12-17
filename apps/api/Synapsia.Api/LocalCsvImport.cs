@@ -332,6 +332,8 @@ public static class LocalCsvImport
                         return Results.UnprocessableEntity(new { error = "mapping_type_unavailable" });
                     if (transforms[index] is "empty_to_null" or "trim_empty_to_null" && (!IsTextValueType(column.Type) || !column.Nullable))
                         return Results.UnprocessableEntity(new { error = "null_transform_incompatible" });
+                    if (transforms[index] is "lower" or "upper" or "trim_lower" or "trim_upper" && !IsTextValueType(column.Type))
+                        return Results.UnprocessableEntity(new { error = "case_transform_incompatible" });
                     var expectedConversion = column.Type == "date" ? "date_yyyy_mm_dd" : column.Type == "boolean" ? "bool_true_false" : "none";
                     if (IsNumericValueType(column.Type) ? conversions[index] is not ("decimal_dot" or "decimal_comma") : conversions[index] != expectedConversion)
                         return Results.UnprocessableEntity(new { error = "mapping_conversion_mismatch" });
