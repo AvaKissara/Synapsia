@@ -72,6 +72,9 @@ def main():
             GRANT SELECT, INSERT ON public.composite_fixture TO compare_reader;
             CREATE TABLE public.composite_unsupported (region text COLLATE "POSIX" NOT NULL, code integer NOT NULL, label text NOT NULL, PRIMARY KEY (code, region));
             GRANT SELECT, INSERT ON public.composite_unsupported TO compare_reader;
+            CREATE TABLE public.null_fixture (id bigint PRIMARY KEY, label text);
+            INSERT INTO public.null_fixture VALUES (1, NULL), (2, ''), (3, '');
+            GRANT SELECT, INSERT ON public.null_fixture TO compare_reader;
             CREATE TABLE public.check_fixture (
                 id bigint PRIMARY KEY, name text NOT NULL, required text NOT NULL,
                 defaulted text DEFAULT 'synthetic', generated text GENERATED ALWAYS AS (name || '!') STORED,
@@ -501,6 +504,41 @@ def main():
                 raise RuntimeError('Modification de trim dans la révision acceptée')
             print('OK Espaces conservés par défaut et trim explicite avant conversion')
             print('OK Clés transformées, bilan et comparaison cohérents ; révision figée')
+            null_csv = b'id,label\n1,\n2,\n3,   \n4,\n'
+            null_body = (f'--{boundary}\r\nContent-Disposition: form-data; name="delimiter"\r\n\r\n,\r\n'
+                         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="null.csv"\r\n'
+                         'Content-Type: text/csv\r\n\r\n').encode() + null_csv + f'\r\n--{boundary}--\r\n'.encode()
+            null_status, null_source = request(base, 'POST', '/api/local/sources', null_body, {'Content-Type': 'multipart/form-data; boundary=' + boundary})
+            if null_status != 201:
+                raise RuntimeError('Import du scénario NULL refusé')
+            null_check = {'sourceId': null_source['id'], 'schema': 'public', 'table': 'null_fixture', 'columns': ['id', 'label'],
+                          'transforms': ['none', 'empty_to_null'], 'compareTarget': True}
+            null_status, null_result = request(base, 'POST', '/api/local/target/check-values', json.dumps(null_check).encode(), {'Content-Type': 'application/json'})
+            if null_status != 200 or [row['status'] for row in null_result['comparison']['examples']] != ['conforming', 'conflicting', 'conflicting', 'absent']:
+                raise RuntimeError('Comparaison NULL et chaîne vide incorrecte')
+            null_check['transforms'] = ['none', 'trim_empty_to_null']
+            null_status, null_result = request(base, 'POST', '/api/local/target/check-values', json.dumps(null_check).encode(), {'Content-Type': 'application/json'})
+            if null_status != 200 or null_result['comparison']['examples'][2]['differingColumns'] != ['label']:
+                raise RuntimeError('Comparaison après trim puis NULL incorrecte')
+            null_revision_request = {'sourceId': null_source['id'], 'sourceSha256': null_source['sha256'], 'schema': 'public', 'table': 'null_fixture',
+                                     'columns': ['id', 'label'], 'transforms': ['none', 'trim_empty_to_null'], 'rejectThreshold': 4}
+            null_status, null_revision = request(base, 'POST', '/api/local/revisions', json.dumps(null_revision_request).encode(), {'Content-Type': 'application/json'})
+            if null_status != 201 or null_revision['configuration']['transforms'] != ['none', 'trim_empty_to_null']:
+                raise RuntimeError('Révision avec transformation NULL non enregistrée')
+            null_check.update({'compareTarget': False, 'createReport': True, 'rejectThreshold': 4, 'revisionId': null_revision['id']})
+            null_status, null_report = request(base, 'POST', '/api/local/target/check-values', json.dumps(null_check).encode(), {'Content-Type': 'application/json'})
+            if null_status != 200 or null_report['report']['configuration']['transforms'] != ['none', 'trim_empty_to_null']:
+                raise RuntimeError('Rapport avec transformation NULL incorrect')
+            null_check.update({'compareTarget': True, 'createReport': False, 'revisionId': None})
+            null_check['transforms'] = ['empty_to_null', 'none']
+            null_status, null_result = request(base, 'POST', '/api/local/target/check-values', json.dumps(null_check).encode(), {'Content-Type': 'application/json'})
+            if null_status != 422 or null_result.get('error') != 'null_transform_incompatible':
+                raise RuntimeError('Transformation NULL acceptée sur une clé entière')
+            null_check.update({'table': 'compare_fixture', 'columns': ['id', 'name'], 'transforms': ['none', 'empty_to_null']})
+            null_status, null_result = request(base, 'POST', '/api/local/target/check-values', json.dumps(null_check).encode(), {'Content-Type': 'application/json'})
+            if null_status != 422 or null_result.get('error') != 'null_transform_incompatible':
+                raise RuntimeError('Transformation NULL acceptée sur une colonne obligatoire')
+            print('OK Vide, espaces et NULL distingués dans la comparaison cible')
             final = command('docker', 'exec', container, 'psql', '-X', '-A', '-t', '-U', 'postgres', '-c',
                             "SELECT string_agg(id::text || ':' || name, ',' ORDER BY id) FROM public.compare_fixture")
             if final != '1:Alice,2:Autre':

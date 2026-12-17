@@ -14,7 +14,9 @@ from spike03_numeric_candidate import ValueRejected, parse_decimal
 
 
 def check(path, config):
-    if any(column.get('transform', 'none') not in ('none', 'trim') for column in config['columns']):
+    if any(column.get('transform', 'none') not in ('none', 'trim', 'empty_to_null', 'trim_empty_to_null') for column in config['columns']):
+        return {'ok': False, 'error': 'invalid_mapping'}
+    if any(column.get('transform') in ('empty_to_null', 'trim_empty_to_null') and column['type'] != 'text' and not column['type'].startswith('character varying(') for column in config['columns']):
         return {'ok': False, 'error': 'invalid_mapping'}
     with path.open('rb') as handle:
         data = handle.read(MAX_BYTES + 1)
@@ -47,8 +49,12 @@ def check(path, config):
         converted = []
         for column in config['columns']:
             value = row[column['index']]
-            if column.get('transform', 'none') == 'trim':
+            transform = column.get('transform', 'none')
+            if transform in ('trim', 'trim_empty_to_null'):
                 value = value.strip()
+            if transform in ('empty_to_null', 'trim_empty_to_null') and value == '':
+                converted.append(None)
+                continue
             if column['type'].startswith('numeric('):
                 precision, scale = (int(part) for part in column['type'][len('numeric('):-1].split(','))
                 separator = '.' if column['conversion'] == 'decimal_dot' else ','

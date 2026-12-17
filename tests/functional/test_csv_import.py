@@ -20,6 +20,27 @@ API = ROOT / "apps" / "api" / "Synapsia.Api" / "Synapsia.Api.csproj"
 
 
 class CsvInspectionTests(unittest.TestCase):
+    def test_explicit_empty_to_null_and_trim_order(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = b'id,value\n1,\n2,   \n3, x \n'
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ',', 'headers': ['id', 'value'],
+                      'columns': [{'index': 0, 'name': 'id', 'type': 'bigint'}, {'index': 1, 'name': 'value', 'type': 'text', 'transform': 'empty_to_null'}],
+                      'keyStatus': 'checked', 'keyIndex': 0, 'compareTarget': True, 'preview': True}
+            def run():
+                result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+                return json.loads(result.stdout)
+            actual = run()
+            self.assertEqual([row['values'][1] for row in actual['candidates']], [None, '   ', ' x '])
+            self.assertEqual(actual['preview'][0]['fields'][1]['after'], None)
+            self.assertEqual(actual['preview'][0]['fields'][1]['errors'], [])
+            config['columns'][1]['transform'] = 'trim_empty_to_null'
+            self.assertEqual([row['values'][1] for row in run()['candidates']], [None, None, 'x'])
+            config['columns'][1]['type'] = 'integer'
+            self.assertEqual(run()['error'], 'invalid_mapping')
+
     def test_explicit_trim_precedes_conversion_and_composite_key_checks(self):
         script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
         with tempfile.TemporaryDirectory() as temp:

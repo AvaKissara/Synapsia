@@ -292,7 +292,7 @@ public static class LocalCsvImport
                         || !LocalRevisions.NormalizeTransforms(revision.Configuration.Columns, revision.Configuration.Transforms)!.SequenceEqual(transforms, StringComparer.Ordinal))
                         return Results.Conflict(new { error = "revision_mismatch" });
                 }
-                var target = new Dictionary<string, (string Type, bool Generated, int PrimaryPosition, bool TextKeyCompatible)>(StringComparer.Ordinal);
+                var target = new Dictionary<string, (string Type, bool Generated, int PrimaryPosition, bool TextKeyCompatible, bool Nullable)>(StringComparer.Ordinal);
                 await using (var connection = new NpgsqlConnection(connectionString))
                 {
                     await connection.OpenAsync(http.RequestAborted);
@@ -311,7 +311,7 @@ public static class LocalCsvImport
                                        WHERE p.conrelid = c.oid AND p.contype = 'p' AND NOT p.condeferrable AND p.convalidated
                                          AND k.attnum = a.attnum AND i.indisvalid AND i.indisready AND i.indisunique
                                          AND a.attcollation = col.oid AND cn.nspname = 'pg_catalog' AND col.collname = 'C'
-                                         AND col.collisdeterministic AND pg_catalog.current_setting('server_encoding') = 'UTF8')
+                                         AND col.collisdeterministic AND pg_catalog.current_setting('server_encoding') = 'UTF8'), NOT a.attnotnull
                         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
                         WHERE n.nspname = @schema AND c.relname = @table AND c.relkind = 'r'
@@ -321,7 +321,7 @@ public static class LocalCsvImport
                     await using var command = new NpgsqlCommand(query, connection) { CommandTimeout = 10 };
                     command.Parameters.AddWithValue("schema", request.Schema); command.Parameters.AddWithValue("table", request.Table);
                     await using var reader = await command.ExecuteReaderAsync(http.RequestAborted);
-                    while (await reader.ReadAsync(http.RequestAborted)) target[reader.GetString(0)] = (reader.GetString(1), reader.GetBoolean(2), reader.GetInt32(3), reader.GetBoolean(4));
+                    while (await reader.ReadAsync(http.RequestAborted)) target[reader.GetString(0)] = (reader.GetString(1), reader.GetBoolean(2), reader.GetInt32(3), reader.GetBoolean(4), reader.GetBoolean(5));
                 }
                 var mappings = new List<ValueMapping>();
                 for (var index = 0; index < request.Columns.Length; index++)
@@ -329,6 +329,8 @@ public static class LocalCsvImport
                     var name = request.Columns[index]; if (name.Length == 0) continue;
                     if (!target.TryGetValue(name, out var column) || column.Generated || !IsSupportedValueType(column.Type))
                         return Results.UnprocessableEntity(new { error = "mapping_type_unavailable" });
+                    if (transforms[index] is "empty_to_null" or "trim_empty_to_null" && (!IsTextValueType(column.Type) || !column.Nullable))
+                        return Results.UnprocessableEntity(new { error = "null_transform_incompatible" });
                     var expectedConversion = column.Type == "date" ? "date_yyyy_mm_dd" : column.Type == "boolean" ? "bool_true_false" : "none";
                     if (IsNumericValueType(column.Type) ? conversions[index] is not ("decimal_dot" or "decimal_comma") : conversions[index] != expectedConversion)
                         return Results.UnprocessableEntity(new { error = "mapping_conversion_mismatch" });
@@ -540,7 +542,11 @@ public static class LocalCsvImport
                     var expected = row.GetProperty("values");
                     for (var index = 0; index < mappings.Count; index++)
                     {
-                        if (actual[index] is null) { differingColumns.Add(mappings[index].Name); continue; }
+                        if (actual[index] is null || expected[index].ValueKind == JsonValueKind.Null)
+                        {
+                            if (actual[index] is not null || expected[index].ValueKind != JsonValueKind.Null) differingColumns.Add(mappings[index].Name);
+                            continue;
+                        }
                         var matches = mappings[index].Type switch {
                             "date" => string.Equals((string)actual[index]!, expected[index].GetString(), StringComparison.Ordinal),
                             "boolean" => (bool)actual[index]! == expected[index].GetBoolean(),

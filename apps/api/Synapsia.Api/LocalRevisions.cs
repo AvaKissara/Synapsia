@@ -135,7 +135,7 @@ public static class LocalRevisions
         var result = transforms ?? Enumerable.Repeat("none", columns.Length).ToArray();
         if (result.Length != columns.Length) return null;
         for (var index = 0; index < result.Length; index++)
-            if (result[index] is not ("none" or "trim") || (columns[index].Length == 0 && result[index] != "none")) return null;
+            if (result[index] is not ("none" or "trim" or "empty_to_null" or "trim_empty_to_null") || (columns[index].Length == 0 && result[index] != "none")) return null;
         return result;
     }
 
