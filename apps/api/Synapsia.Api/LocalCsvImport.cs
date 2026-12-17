@@ -13,8 +13,8 @@ public static class LocalCsvImport
     private const long MaxFileBytes = 52_428_800;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private sealed record SourceInfo(Guid Id, string Sha256, long SizeBytes, string Delimiter, JsonElement Inspection);
-    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns, bool CompareTarget = false, bool CreateReport = false, int? RejectThreshold = null, Guid? RevisionId = null);
-    private sealed record ValueMapping(int Index, string Name, string Type);
+    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns, bool CompareTarget = false, bool CreateReport = false, int? RejectThreshold = null, Guid? RevisionId = null, string[]? Conversions = null);
+    private sealed record ValueMapping(int Index, string Name, string Type, string Conversion);
     private sealed record TargetChecks(bool CanSelect, bool CanInsert, bool RowSecurityEnabled, bool RowSecurityActive,
         bool HasCheckConstraints, bool HasForeignKeys, bool HasAdditionalUniqueConstraints, bool HasUserTriggers, bool HasRewriteRules, bool IsPartition,
         List<string> MissingRequiredColumns, List<string> DefaultsToReview, List<string> GeneratedToReview, List<string> MappedColumnsWithoutInsert);
@@ -260,6 +260,8 @@ public static class LocalCsvImport
             var selected = request.Columns.Where(c => c.Length > 0).ToArray();
             if (selected.Length == 0 || selected.Distinct(StringComparer.Ordinal).Count() != selected.Length)
                 return Results.BadRequest(new { error = "invalid_mapping" });
+            var conversions = LocalRevisions.NormalizeConversions(request.Columns, request.Conversions);
+            if (conversions is null) return Results.BadRequest(new { error = "invalid_mapping" });
             var connectionString = app.Configuration["LocalTarget:ConnectionString"];
             if (string.IsNullOrWhiteSpace(connectionString)) return Results.Json(new { error = "target_not_configured" }, statusCode: 503);
             var directory = Path.Combine(root, request.SourceId.ToString("N"));
@@ -283,7 +285,8 @@ public static class LocalCsvImport
                         || revision.Source.Delimiter != info.Delimiter || revision.Source.RecordCount != info.Inspection.GetProperty("recordCount").GetInt32()
                         || revision.Target.Schema != request.Schema || revision.Target.Table != request.Table
                         || !string.Equals(revision.Target.ConnectionIdentity, LocalRevisions.ConnectionIdentity(connectionString), StringComparison.Ordinal)
-                        || revision.Configuration.RejectThreshold != request.RejectThreshold || !revision.Configuration.Columns.SequenceEqual(request.Columns, StringComparer.Ordinal))
+                        || revision.Configuration.RejectThreshold != request.RejectThreshold || !revision.Configuration.Columns.SequenceEqual(request.Columns, StringComparer.Ordinal)
+                        || !LocalRevisions.NormalizeConversions(revision.Configuration.Columns, revision.Configuration.Conversions)!.SequenceEqual(conversions, StringComparer.Ordinal))
                         return Results.Conflict(new { error = "revision_mismatch" });
                 }
                 var target = new Dictionary<string, (string Type, bool Generated, bool SinglePrimaryKey)>(StringComparer.Ordinal);
@@ -311,7 +314,9 @@ public static class LocalCsvImport
                     var name = request.Columns[index]; if (name.Length == 0) continue;
                     if (!target.TryGetValue(name, out var column) || column.Generated || !IsSupportedValueType(column.Type))
                         return Results.UnprocessableEntity(new { error = "mapping_type_unavailable" });
-                    mappings.Add(new ValueMapping(index, name, column.Type));
+                    var expectedConversion = column.Type == "date" ? "date_yyyy_mm_dd" : column.Type == "boolean" ? "bool_true_false" : "none";
+                    if (conversions[index] != expectedConversion) return Results.UnprocessableEntity(new { error = "mapping_conversion_mismatch" });
+                    mappings.Add(new ValueMapping(index, name, column.Type, conversions[index]));
                 }
                 var primary = target.Where(pair => pair.Value.SinglePrimaryKey && pair.Value.Type is ("integer" or "bigint")).Select(pair => pair.Key).SingleOrDefault();
                 var keyIndex = primary is null ? -1 : Array.IndexOf(request.Columns, primary);
@@ -348,13 +353,13 @@ public static class LocalCsvImport
                                 id = reportId, version = 1, generatedAtUtc = DateTimeOffset.UtcNow, status = "partial", revisionId = request.RevisionId,
                                 source = new { id = info.Id, sha256 = info.Sha256, delimiter = info.Delimiter, recordCount = result.RootElement.GetProperty("recordCount").GetInt32() },
                                 target = new { schema = request.Schema, table = request.Table, primaryKey = primary },
-                                configuration = new { columns = request.Columns, rejectThreshold = request.RejectThreshold.Value },
-                                mapping = mappings.Select(m => new { source = headers[m.Index], target = m.Name, type = m.Type }).ToArray(),
+                                configuration = new { columns = request.Columns, rejectThreshold = request.RejectThreshold.Value, conversions },
+                                mapping = mappings.Select(m => new { source = headers[m.Index], target = m.Name, type = m.Type, conversion = m.Conversion }).ToArray(),
                                 values = new { invalidRows = result.RootElement.GetProperty("invalidRows").GetInt32(), errors = result.RootElement.GetProperty("errors").Clone() },
                                 key = result.RootElement.GetProperty("keyCheck").Clone(), comparison, targetChecks = comparison.TargetChecks, targetSignature = comparison.TargetSignature,
                                 rejectionThreshold = new { limit = request.RejectThreshold.Value, detectedDistinct = rejected, sourceRejected = sourceRejects, targetConflicts = comparison.Conflicting, exceeded },
                                 findings = ClassifyFindings(comparison, result.RootElement, exceeded),
-                                limitations = new[] { "integer_conversion_feasibility_only", "text_nul_and_varchar_length_only", "single_integer_primary_key_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
+                                limitations = new[] { "integer_conversion_feasibility_only", "date_iso_boolean_literals_only", "text_nul_and_varchar_length_only", "single_integer_primary_key_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
                             };
                             var reportsRoot = Path.Combine(root, "reports");
                             var staging = Path.Combine(reportsRoot, reportId.ToString("N") + ".pending");
@@ -450,14 +455,15 @@ public static class LocalCsvImport
             && length is > 0 and <= 10_485_760;
     }
 
-    private static bool IsSupportedValueType(string type) => type is "integer" or "bigint" || IsTextValueType(type);
+    private static bool IsSupportedValueType(string type) => type is "integer" or "bigint" or "date" or "boolean" || IsTextValueType(type);
 
     private static async Task<TargetComparison> CompareTarget(string connectionString, string schema, string table, string key, List<ValueMapping> mappings, JsonElement result, bool captureSignature, CancellationToken token)
     {
         var candidates = result.GetProperty("candidates").EnumerateArray().Select(e => e.Clone()).ToArray();
         var keyPosition = mappings.FindIndex(mapping => mapping.Name == key);
         var quote = new NpgsqlCommandBuilder();
-        var fields = string.Join(", ", mappings.Select(mapping => quote.QuoteIdentifier(mapping.Name)));
+        // Compare dates as ISO text so PostgreSQL +/-infinity cannot be collapsed to .NET boundary dates.
+        var fields = string.Join(", ", mappings.Select(mapping => quote.QuoteIdentifier(mapping.Name) + (mapping.Type == "date" ? "::text" : "")));
         var sql = $"SELECT {fields} FROM {quote.QuoteIdentifier(schema)}.{quote.QuoteIdentifier(table)} WHERE {quote.QuoteIdentifier(key)} = ANY (@keys)";
         var absent = 0; var conforming = 0; var conflicting = 0;
         var examples = new List<object>();
@@ -468,6 +474,7 @@ public static class LocalCsvImport
         var targetChecks = await InspectTarget(connection, transaction, schema, table, mappings, token);
         var targetSignature = captureSignature ? await TargetSchemaFingerprint.Capture(connection, transaction, schema, table, token) : null;
         if (captureSignature && targetSignature is null) throw new InvalidOperationException("Target signature unavailable");
+        await using (var dateStyle = new NpgsqlCommand("SET LOCAL DateStyle TO 'ISO, YMD'", connection, transaction)) await dateStyle.ExecuteNonQueryAsync(token);
         foreach (var batch in candidates.Chunk(500))
         {
             var found = new Dictionary<long, object?[]>();
@@ -492,9 +499,14 @@ public static class LocalCsvImport
                     var expected = row.GetProperty("values"); var equal = true;
                     for (var index = 0; index < mappings.Count; index++)
                     {
-                        if (actual[index] is null || (IsTextValueType(mappings[index].Type)
-                            ? !string.Equals((string)actual[index]!, expected[index].GetString(), StringComparison.Ordinal)
-                            : Convert.ToInt64(actual[index]) != expected[index].GetInt64())) { equal = false; break; }
+                        if (actual[index] is null) { equal = false; break; }
+                        var matches = mappings[index].Type switch {
+                            "date" => string.Equals((string)actual[index]!, expected[index].GetString(), StringComparison.Ordinal),
+                            "boolean" => (bool)actual[index]! == expected[index].GetBoolean(),
+                            _ when IsTextValueType(mappings[index].Type) => string.Equals((string)actual[index]!, expected[index].GetString(), StringComparison.Ordinal),
+                            _ => Convert.ToInt64(actual[index]) == expected[index].GetInt64()
+                        };
+                        if (!matches) { equal = false; break; }
                     }
                     if (equal) { conforming++; status = "conforming"; } else { conflicting++; status = "conflicting"; }
                 }

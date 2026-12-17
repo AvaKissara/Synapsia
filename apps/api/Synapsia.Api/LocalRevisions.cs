@@ -10,10 +10,10 @@ public static class LocalRevisions
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private sealed record SourceInfo(Guid Id, string Sha256, long SizeBytes, string Delimiter, JsonElement Inspection);
-    private sealed record CreateRequest(Guid SourceId, string SourceSha256, string Schema, string Table, string[] Columns, int RejectThreshold);
+    private sealed record CreateRequest(Guid SourceId, string SourceSha256, string Schema, string Table, string[] Columns, int RejectThreshold, string[]? Conversions = null);
     public sealed record RevisionSource(Guid Id, string Sha256, string Delimiter, int RecordCount);
     public sealed record RevisionTarget(string Schema, string Table, string ConnectionIdentity);
-    public sealed record RevisionConfiguration(string[] Columns, int RejectThreshold);
+    public sealed record RevisionConfiguration(string[] Columns, int RejectThreshold, string[]? Conversions = null);
     public sealed record Revision(Guid Id, int Version, DateTimeOffset CreatedAtUtc, string Status, RevisionSource Source, RevisionTarget Target, RevisionConfiguration Configuration);
 
     public static void Map(WebApplication app, string root)
@@ -31,6 +31,8 @@ public static class LocalRevisions
                 return Results.BadRequest(new { error = "invalid_revision" });
             var selected = request.Columns.Where(c => c.Length > 0).ToArray();
             if (selected.Length == 0 || selected.Distinct(StringComparer.Ordinal).Count() != selected.Length) return Results.BadRequest(new { error = "invalid_revision" });
+            var conversions = NormalizeConversions(request.Columns, request.Conversions);
+            if (conversions is null) return Results.BadRequest(new { error = "invalid_revision" });
             var targetIdentity = ConnectionIdentity(app.Configuration["LocalTarget:ConnectionString"]);
             if (targetIdentity is null) return Results.Json(new { error = "target_not_configured" }, statusCode: 503);
             var directory = Path.Combine(root, request.SourceId.ToString("N"));
@@ -51,7 +53,7 @@ public static class LocalRevisions
                     if (file.Length != source.SizeBytes || !string.Equals(hash, source.Sha256, StringComparison.OrdinalIgnoreCase)) return Results.Conflict(new { error = "source_integrity_failed" });
                 }
                 var revision = new Revision(Guid.NewGuid(), 1, DateTimeOffset.UtcNow, "draft", new RevisionSource(source.Id, source.Sha256, source.Delimiter, count),
-                    new RevisionTarget(request.Schema, request.Table, targetIdentity), new RevisionConfiguration(request.Columns, request.RejectThreshold));
+                    new RevisionTarget(request.Schema, request.Table, targetIdentity), new RevisionConfiguration(request.Columns, request.RejectThreshold, conversions));
                 var revisions = Path.Combine(root, "revisions"); var staging = Path.Combine(revisions, revision.Id.ToString("N") + ".pending"); var final = Path.Combine(revisions, revision.Id.ToString("N"));
                 try
                 {
@@ -111,9 +113,19 @@ public static class LocalRevisions
             || string.IsNullOrWhiteSpace(revision.Target.Schema) || string.IsNullOrWhiteSpace(revision.Target.Table)
             || revision.Target.ConnectionIdentity is null || revision.Target.ConnectionIdentity.Length != 64 || !revision.Target.ConnectionIdentity.All(Uri.IsHexDigit)
             || revision.Configuration.Columns.Length is < 1 or > 50 || revision.Configuration.Columns.Any(c => c is null || c.Length > 255)
-            || revision.Configuration.RejectThreshold < 0 || revision.Configuration.RejectThreshold > revision.Source.RecordCount)
+            || revision.Configuration.RejectThreshold < 0 || revision.Configuration.RejectThreshold > revision.Source.RecordCount
+            || NormalizeConversions(revision.Configuration.Columns, revision.Configuration.Conversions) is null)
             throw new JsonException("Invalid revision");
         return revision;
+    }
+
+    public static string[]? NormalizeConversions(string[] columns, string[]? conversions)
+    {
+        var result = conversions ?? Enumerable.Repeat("none", columns.Length).ToArray();
+        if (result.Length != columns.Length) return null;
+        for (var index = 0; index < result.Length; index++)
+            if (result[index] is not ("none" or "date_yyyy_mm_dd" or "bool_true_false") || (columns[index].Length == 0 && result[index] != "none")) return null;
+        return result;
     }
 
     public static string? ConnectionIdentity(string? connectionString)

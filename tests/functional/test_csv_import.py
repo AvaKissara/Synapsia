@@ -20,6 +20,26 @@ API = ROOT / "apps" / "api" / "Synapsia.Api" / "Synapsia.Api.csproj"
 
 
 class CsvInspectionTests(unittest.TestCase):
+    def test_explicit_date_and_boolean_formats(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = (b'id,day,active\n1,2024-02-29,true\n2,0001-01-01,false\n3,9999-12-31,true\n'
+                    b'4,2023-02-29,true\n5,20240229,false\n6,0000-01-01,false\n7,2024-01-01,TRUE\n'
+                    b'8, 2024-01-01,false\n9,2024-01-01,\n10,2024-13-01,yes\n')
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ',', 'headers': ['id', 'day', 'active'],
+                      'columns': [{'index': 0, 'name': 'id', 'type': 'bigint'}, {'index': 1, 'name': 'day', 'type': 'date'}, {'index': 2, 'name': 'active', 'type': 'boolean'}],
+                      'keyStatus': 'checked', 'keyIndex': 0, 'compareTarget': True}
+            result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+            actual = json.loads(result.stdout)
+            self.assertEqual(actual['invalidRows'], 7)
+            self.assertEqual(actual['keyCheck']['sourceRejectedRows'], 7)
+            self.assertEqual([row['logicalNumber'] for row in actual['errors']], [4, 5, 6, 7, 8, 9, 10])
+            self.assertEqual([reason['reason'] for reason in actual['errors'][-1]['reasons']], ['date_invalid', 'boolean_invalid'])
+            self.assertEqual(actual['candidates'][0]['values'], [1, '2024-02-29', True])
+            self.assertEqual(actual['candidates'][1]['values'], [2, '0001-01-01', False])
+
     def test_text_validation_unicode_boundaries_nul_and_distinct_rejections(self):
         script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
         with tempfile.TemporaryDirectory() as temp:
@@ -320,6 +340,7 @@ class LocalImportTests(unittest.TestCase):
         (revision_dir / 'revision.json').write_text(json.dumps(revision), encoding='utf-8')
         status, body = self.request('GET', '/api/local/revisions/' + revision_id)
         self.assertEqual(status, 200)
+        revision['configuration']['conversions'] = None
         self.assertEqual(json.loads(body), revision)
         status, body = self.request('GET', '/api/local/revisions')
         self.assertEqual(status, 200)
@@ -374,6 +395,18 @@ class RevisionCreationTests(unittest.TestCase):
                 status, body = self.request('POST', '/api/local/target/check-values', json.dumps(changed).encode(), headers)
                 self.assertEqual(status, 409, body)
                 self.assertEqual(json.loads(body)['error'], 'revision_mismatch')
+                revision_body['conversions'] = ['none', 'date_yyyy_mm_dd']
+                status, body = self.request('POST', '/api/local/revisions', json.dumps(revision_body).encode(), headers)
+                self.assertEqual(status, 201, body)
+                converted_revision = json.loads(body)
+                changed = {'sourceId': source['id'], 'schema': 'public', 'table': 'clients', 'columns': ['id', 'name'], 'rejectThreshold': 0, 'createReport': True, 'revisionId': converted_revision['id'], 'conversions': ['none', 'none']}
+                status, body = self.request('POST', '/api/local/target/check-values', json.dumps(changed).encode(), headers)
+                self.assertEqual(status, 409, body)
+                self.assertEqual(json.loads(body)['error'], 'revision_mismatch')
+                revision_body['conversions'] = ['none', 'unknown']
+                status, _ = self.request('POST', '/api/local/revisions', json.dumps(revision_body).encode(), headers)
+                self.assertEqual(status, 400)
+                revision_body['conversions'] = ['none', 'date_yyyy_mm_dd']
                 path = Path(temp) / source['id'].replace('-', '') / 'source.csv'
                 path.write_bytes(b'id,name\n1,ALICE\n')
                 status, body = self.request('POST', '/api/local/revisions', json.dumps(revision_body).encode(), headers)

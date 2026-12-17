@@ -53,6 +53,9 @@ def main():
             CREATE TABLE public.varchar_fixture (id bigint PRIMARY KEY, label varchar(4) NOT NULL);
             INSERT INTO public.varchar_fixture VALUES (1, 'café');
             GRANT SELECT, INSERT ON public.varchar_fixture TO compare_reader;
+            CREATE TABLE public.typed_fixture (id bigint PRIMARY KEY, day date NOT NULL, active boolean NOT NULL);
+            INSERT INTO public.typed_fixture VALUES (1, '2024-02-29', true), (2, '2024-02-29', false), (8, 'infinity', true), (9, '-infinity', false);
+            GRANT SELECT, INSERT ON public.typed_fixture TO compare_reader;
             CREATE TABLE public.check_fixture (
                 id bigint PRIMARY KEY, name text NOT NULL, required text NOT NULL,
                 defaulted text DEFAULT 'synthetic', generated text GENERATED ALWAYS AS (name || '!') STORED,
@@ -122,7 +125,7 @@ def main():
             report = response['report']
             if (report['status'] != 'partial' or report['source']['id'] != source['id'] or report['source']['sha256'] != source['sha256']
                     or report['target']['table'] != 'compare_fixture' or report['target']['primaryKey'] != 'id'
-                    or report['mapping'] != [{'source': 'id', 'target': 'id', 'type': 'bigint'}, {'source': 'name', 'target': 'name', 'type': 'text'}]
+                    or report['mapping'] != [{'source': 'id', 'target': 'id', 'type': 'bigint', 'conversion': 'none'}, {'source': 'name', 'target': 'name', 'type': 'text', 'conversion': 'none'}]
                     or report['values']['invalidRows'] != 1 or report['key']['duplicateRows'] != 2
                     or report['rejectionThreshold'] != {'limit': 4, 'detectedDistinct': 4, 'sourceRejected': 3, 'targetConflicts': 1, 'exceeded': False}
                     or any(report['comparison'].get(key) != value for key, value in expected.items())):
@@ -206,7 +209,7 @@ def main():
                     'GRANT SELECT ON public.compare_fixture TO compare_reader')
             expect_signature('unchanged')
             print('OK Perte du droit de lecture signalée comme cible inaccessible')
-            if report['configuration'] != {'columns': ['id', 'name'], 'rejectThreshold': 4}:
+            if report['configuration'] != {'columns': ['id', 'name'], 'rejectThreshold': 4, 'conversions': ['none', 'none']}:
                 raise RuntimeError('Configuration du rapport incorrecte')
             status, restored = request(base, 'GET', '/api/local/reports/' + report['id'])
             if status != 200 or restored != report:
@@ -293,6 +296,41 @@ def main():
                 raise RuntimeError('Valeurs texte présentes dans le rapport')
             print('OK varchar : bornes Unicode, espaces excédentaires et caractère nul contrôlés')
             print('OK Comparaison varchar et bilan de rejets sans valeur brute')
+            typed_csv = b'id,day,active\n1,2024-02-29,true\n2,2024-02-29,true\n3,2023-02-29,false\n4,20240229,true\n5,2024-01-01,TRUE\n6,0000-01-01,false\n7,2025-01-01,false\n8,9999-12-31,true\n9,0001-01-01,false\n'
+            typed_body = (f'--{boundary}\r\nContent-Disposition: form-data; name="delimiter"\r\n\r\n,\r\n'
+                          f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="typed.csv"\r\n'
+                          'Content-Type: text/csv\r\n\r\n').encode() + typed_csv + f'\r\n--{boundary}--\r\n'.encode()
+            typed_status, typed_source = request(base, 'POST', '/api/local/sources', typed_body, {'Content-Type': 'multipart/form-data; boundary=' + boundary})
+            if typed_status != 201:
+                raise RuntimeError(f'Import typé refusé : HTTP {typed_status}, {typed_source}')
+            typed_revision_request = {'sourceId': typed_source['id'], 'sourceSha256': typed_source['sha256'], 'schema': 'public', 'table': 'typed_fixture',
+                                      'columns': ['id', 'day', 'active'], 'conversions': ['none', 'date_yyyy_mm_dd', 'bool_true_false'], 'rejectThreshold': 7}
+            typed_status, typed_revision = request(base, 'POST', '/api/local/revisions', json.dumps(typed_revision_request).encode(), {'Content-Type': 'application/json'})
+            if typed_status != 201 or typed_revision['configuration']['conversions'] != typed_revision_request['conversions']:
+                raise RuntimeError(f'Révision typée refusée : HTTP {typed_status}, {typed_revision}')
+            typed_check = {'sourceId': typed_source['id'], 'schema': 'public', 'table': 'typed_fixture', 'columns': ['id', 'day', 'active'],
+                           'conversions': ['none', 'date_yyyy_mm_dd', 'bool_true_false'], 'revisionId': typed_revision['id'], 'createReport': True, 'rejectThreshold': 7}
+            typed_status, typed_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(typed_check).encode(), {'Content-Type': 'application/json'})
+            if typed_status != 200:
+                raise RuntimeError(f'Rapport typé refusé : HTTP {typed_status}, {typed_response}')
+            typed_report = typed_response['report']
+            typed_comparison = typed_report['comparison']
+            if (typed_report['values']['invalidRows'] != 4 or typed_comparison['examined'] != 5 or typed_comparison['excluded'] != 4
+                    or typed_comparison['conforming'] != 1 or typed_comparison['conflicting'] != 3 or typed_comparison['absent'] != 1
+                    or typed_report['rejectionThreshold']['detectedDistinct'] != 7 or typed_report['rejectionThreshold']['exceeded']
+                    or typed_report['configuration']['conversions'] != typed_revision_request['conversions']):
+                raise RuntimeError('Résultats date et booléen incorrects')
+            typed_check['conversions'] = ['none', 'none', 'bool_true_false']
+            typed_status, typed_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(typed_check).encode(), {'Content-Type': 'application/json'})
+            if typed_status != 409 or typed_response.get('error') != 'revision_mismatch':
+                raise RuntimeError('Modification de conversion de la révision non refusée')
+            typed_check.pop('revisionId')
+            typed_status, typed_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(typed_check).encode(), {'Content-Type': 'application/json'})
+            if typed_status != 422 or typed_response.get('error') != 'mapping_conversion_mismatch':
+                raise RuntimeError('Conversion de date absente non refusée')
+            print('OK Dates et booléens contrôlés et comparés selon les conversions explicites')
+            print('OK Dates infinies distinctes des bornes civiles')
+            print('OK Conversions figées dans la révision ; formats invalides refusés')
             final = command('docker', 'exec', container, 'psql', '-X', '-A', '-t', '-U', 'postgres', '-c',
                             "SELECT string_agg(id::text || ':' || name, ',' ORDER BY id) FROM public.compare_fixture")
             if final != '1:Alice,2:Autre':

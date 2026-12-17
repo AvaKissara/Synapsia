@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bounded local value check of a captured CSV; no target database writes."""
 import csv
+import datetime
 import hashlib
 import io
 import json
@@ -41,6 +42,23 @@ def check(path, config):
         converted = []
         for column in config['columns']:
             value = row[column['index']]
+            if column['type'] == 'date':
+                try:
+                    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value, flags=re.ASCII):
+                        raise ValueError('invalid format')
+                    datetime.date.fromisoformat(value)
+                    converted.append(value)
+                except ValueError:
+                    reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': 'date_invalid'})
+                    converted.append(None)
+                continue
+            if column['type'] == 'boolean':
+                if value not in ('true', 'false'):
+                    reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': 'boolean_invalid'})
+                    converted.append(None)
+                else:
+                    converted.append(value == 'true')
+                continue
             if column['type'] == 'text' or column['type'].startswith('character varying('):
                 if '\x00' in value:
                     reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': 'text_nul'})
