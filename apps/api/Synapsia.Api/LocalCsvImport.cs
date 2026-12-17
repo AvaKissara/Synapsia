@@ -279,6 +279,7 @@ public static class LocalCsvImport
                 if (headers.Length != request.Columns.Length) return Results.BadRequest(new { error = "invalid_mapping" });
                 if (request.CreateReport && (request.RejectThreshold is null || request.RejectThreshold < 0 || request.RejectThreshold > info.Inspection.GetProperty("recordCount").GetInt32()))
                     return Results.UnprocessableEntity(new { error = "invalid_reject_threshold" });
+                LocalRevisions.RuntimeIdentity? expectedRuntime = null;
                 if (request.RevisionId is not null)
                 {
                     if (!request.CreateReport || request.RevisionId == Guid.Empty) return Results.BadRequest(new { error = "invalid_revision" });
@@ -292,6 +293,9 @@ public static class LocalCsvImport
                         || !LocalRevisions.NormalizeConversions(revision.Configuration.Columns, revision.Configuration.Conversions)!.SequenceEqual(conversions, StringComparer.Ordinal)
                         || !LocalRevisions.NormalizeTransforms(revision.Configuration.Columns, revision.Configuration.Transforms)!.SequenceEqual(transforms, StringComparer.Ordinal))
                         return Results.Conflict(new { error = "revision_mismatch" });
+                    if (LocalRevisions.NeedsRuntime(transforms) && revision.Runtime is null)
+                        return Results.Conflict(new { error = "revision_runtime_missing" });
+                    expectedRuntime = revision.Runtime;
                 }
                 var target = new Dictionary<string, (string Type, bool Generated, int PrimaryPosition, bool TextKeyCompatible, bool Nullable)>(StringComparer.Ordinal);
                 await using (var connection = new NpgsqlConnection(connectionString))
@@ -355,7 +359,7 @@ public static class LocalCsvImport
                 {
                     var output = process.StandardOutput.ReadToEndAsync(http.RequestAborted);
                     var stderr = process.StandardError.ReadToEndAsync(http.RequestAborted);
-                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings, keyStatus, keyIndices, compareTarget, preview = request.Preview }, JsonOptions, http.RequestAborted);
+                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings, keyStatus, keyIndices, compareTarget, preview = request.Preview, expectedRuntime }, JsonOptions, http.RequestAborted);
                     process.StandardInput.Close();
                     await process.WaitForExitAsync(http.RequestAborted);
                     var text = await output; await stderr;
@@ -373,7 +377,7 @@ public static class LocalCsvImport
                             var exceeded = rejected > request.RejectThreshold!.Value;
                             var reportId = Guid.NewGuid();
                             var report = new {
-                                id = reportId, version = 1, generatedAtUtc = DateTimeOffset.UtcNow, status = "partial", revisionId = request.RevisionId,
+                                id = reportId, version = 1, generatedAtUtc = DateTimeOffset.UtcNow, status = "partial", revisionId = request.RevisionId, runtime = expectedRuntime,
                                 source = new { id = info.Id, sha256 = info.Sha256, delimiter = info.Delimiter, recordCount = result.RootElement.GetProperty("recordCount").GetInt32() },
                                 target = new { schema = request.Schema, table = request.Table, primaryKey = string.Join(" + ", primary), primaryKeys = primary },
                                 configuration = new { columns = request.Columns, rejectThreshold = request.RejectThreshold.Value, conversions, transforms },

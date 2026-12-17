@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Diagnostics;
 using Npgsql;
 
 namespace Synapsia.Api;
@@ -14,7 +15,8 @@ public static class LocalRevisions
     public sealed record RevisionSource(Guid Id, string Sha256, string Delimiter, int RecordCount);
     public sealed record RevisionTarget(string Schema, string Table, string ConnectionIdentity);
     public sealed record RevisionConfiguration(string[] Columns, int RejectThreshold, string[]? Conversions = null, string[]? Transforms = null);
-    public sealed record Revision(Guid Id, int Version, DateTimeOffset CreatedAtUtc, string Status, RevisionSource Source, RevisionTarget Target, RevisionConfiguration Configuration);
+    public sealed record RuntimeIdentity(string Implementation, string Python, string Unicode);
+    public sealed record Revision(Guid Id, int Version, DateTimeOffset CreatedAtUtc, string Status, RevisionSource Source, RevisionTarget Target, RevisionConfiguration Configuration, RuntimeIdentity? Runtime = null);
 
     public static void Map(WebApplication app, string root)
     {
@@ -53,8 +55,9 @@ public static class LocalRevisions
                     var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(file, http.RequestAborted));
                     if (file.Length != source.SizeBytes || !string.Equals(hash, source.Sha256, StringComparison.OrdinalIgnoreCase)) return Results.Conflict(new { error = "source_integrity_failed" });
                 }
+                var runtime = NeedsRuntime(transforms) ? await ReadRuntime(app.Configuration["CsvImport:Python"] ?? "python3", http.RequestAborted) : null;
                 var revision = new Revision(Guid.NewGuid(), 1, DateTimeOffset.UtcNow, "draft", new RevisionSource(source.Id, source.Sha256, source.Delimiter, count),
-                    new RevisionTarget(request.Schema, request.Table, targetIdentity), new RevisionConfiguration(request.Columns, request.RejectThreshold, conversions, transforms));
+                    new RevisionTarget(request.Schema, request.Table, targetIdentity), new RevisionConfiguration(request.Columns, request.RejectThreshold, conversions, transforms), runtime);
                 var revisions = Path.Combine(root, "revisions"); var staging = Path.Combine(revisions, revision.Id.ToString("N") + ".pending"); var final = Path.Combine(revisions, revision.Id.ToString("N"));
                 try
                 {
@@ -66,7 +69,7 @@ public static class LocalRevisions
                 finally { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); }
                 return Results.Created($"/api/local/revisions/{revision.Id:D}", revision);
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or KeyNotFoundException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or KeyNotFoundException or System.ComponentModel.Win32Exception)
             {
                 app.Logger.LogWarning("Local revision unavailable: {ErrorType}", error.GetType().Name);
                 return Results.Json(new { error = "revision_unavailable" }, statusCode: 503);
@@ -137,6 +140,28 @@ public static class LocalRevisions
         for (var index = 0; index < result.Length; index++)
             if (result[index] is not ("none" or "trim" or "empty_to_null" or "trim_empty_to_null" or "lower" or "upper" or "trim_lower" or "trim_upper") || (columns[index].Length == 0 && result[index] != "none")) return null;
         return result;
+    }
+
+    public static bool NeedsRuntime(string[] transforms) => transforms.Any(value => value is "trim" or "trim_empty_to_null" or "lower" or "upper" or "trim_lower" or "trim_upper");
+
+    private static async Task<RuntimeIdentity> ReadRuntime(string python, CancellationToken token)
+    {
+        using var process = new Process { StartInfo = new ProcessStartInfo(python) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true } };
+        process.StartInfo.ArgumentList.Add("-c");
+        process.StartInfo.ArgumentList.Add("import json,sys,unicodedata; print(json.dumps({'implementation':sys.implementation.name,'python':'.'.join(map(str,sys.version_info[:3])),'unicode':unicodedata.unidata_version}))");
+        if (!process.Start()) throw new InvalidOperationException("Python unavailable");
+        try
+        {
+            var output = process.StandardOutput.ReadToEndAsync(token);
+            var errors = process.StandardError.ReadToEndAsync(token);
+            await process.WaitForExitAsync(token);
+            var text = await output; await errors;
+            if (process.ExitCode != 0 || text.Length > 1024) throw new InvalidOperationException("Python runtime unavailable");
+            var runtime = JsonSerializer.Deserialize<RuntimeIdentity>(text, JsonOptions);
+            if (runtime is null || string.IsNullOrWhiteSpace(runtime.Implementation) || string.IsNullOrWhiteSpace(runtime.Python) || string.IsNullOrWhiteSpace(runtime.Unicode)) throw new JsonException("Invalid Python runtime");
+            return runtime;
+        }
+        finally { if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); } }
     }
 
     public static string? ConnectionIdentity(string? connectionString)

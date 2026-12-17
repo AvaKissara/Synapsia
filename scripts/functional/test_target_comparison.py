@@ -567,7 +567,7 @@ def main():
             case_revision_data = {'sourceId': case_source['id'], 'sourceSha256': case_source['sha256'], 'schema': 'public', 'table': 'text_key_fixture',
                                   'columns': ['code', 'label'], 'transforms': ['trim_lower', 'none'], 'rejectThreshold': 2}
             case_status, case_revision = request(base, 'POST', '/api/local/revisions', json.dumps(case_revision_data).encode(), {'Content-Type': 'application/json'})
-            if case_status != 201:
+            if case_status != 201 or not all(case_revision.get('runtime', {}).get(key) for key in ('implementation', 'python', 'unicode')):
                 raise RuntimeError('Révision avec casse refusée')
             case_check = {'sourceId': case_source['id'], 'schema': 'public', 'table': 'text_key_fixture', 'columns': ['code', 'label'],
                           'transforms': ['trim_lower', 'none'], 'createReport': True, 'rejectThreshold': 2, 'revisionId': case_revision['id']}
@@ -576,8 +576,23 @@ def main():
                 raise RuntimeError(f'Simulation avec casse refusée : HTTP {case_status}, {case_result}')
             case_report = case_result['report']
             if (case_report['key']['duplicateRows'] != 2 or case_report['comparison']['conforming'] != 1
-                    or case_report['comparison']['excluded'] != 2 or case_report['configuration']['transforms'] != ['trim_lower', 'none']):
+                    or case_report['comparison']['excluded'] != 2 or case_report['configuration']['transforms'] != ['trim_lower', 'none']
+                    or case_report['runtime'] != case_revision['runtime']):
                 raise RuntimeError('Résultat de casse ou doublons transformés incorrect')
+            case_revision_path = Path(temp) / 'revisions' / case_revision['id'].replace('-', '') / 'revision.json'
+            changed_runtime = json.loads(case_revision_path.read_text(encoding='utf-8'))
+            changed_runtime['runtime']['unicode'] = '0.0.0'
+            case_revision_path.write_text(json.dumps(changed_runtime), encoding='utf-8')
+            case_status, case_error = request(base, 'POST', '/api/local/target/check-values', json.dumps(case_check).encode(), {'Content-Type': 'application/json'})
+            if case_status != 409 or case_error.get('error') != 'revision_runtime_mismatch':
+                raise RuntimeError('Changement de runtime non refusé')
+            changed_runtime['runtime'] = None
+            case_revision_path.write_text(json.dumps(changed_runtime), encoding='utf-8')
+            case_status, case_error = request(base, 'POST', '/api/local/target/check-values', json.dumps(case_check).encode(), {'Content-Type': 'application/json'})
+            if case_status != 409 or case_error.get('error') != 'revision_runtime_missing':
+                raise RuntimeError('Ancienne révision sans runtime non refusée')
+            case_revision_path.write_text(json.dumps(case_revision), encoding='utf-8')
+            print('OK Runtime Unicode vérifié ; version modifiée ou absente refusée')
             case_check.update({'transforms': ['trim_upper', 'none']})
             case_status, _ = request(base, 'POST', '/api/local/target/check-values', json.dumps(case_check).encode(), {'Content-Type': 'application/json'})
             if case_status != 409:

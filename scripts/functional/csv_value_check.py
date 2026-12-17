@@ -7,6 +7,7 @@ import io
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 from csv_inspect import MAX_BYTES, MAX_FIELD_BYTES, MAX_RECORDS, check_values, checked_lines
@@ -14,6 +15,9 @@ from spike03_numeric_candidate import ValueRejected, parse_decimal
 
 
 def check(path, config):
+    runtime = {'implementation': sys.implementation.name, 'python': '.'.join(map(str, sys.version_info[:3])), 'unicode': unicodedata.unidata_version}
+    if config.get('expectedRuntime') is not None and config['expectedRuntime'] != runtime:
+        return {'ok': False, 'error': 'revision_runtime_mismatch'}
     if any(column.get('transform', 'none') not in ('none', 'trim', 'empty_to_null', 'trim_empty_to_null', 'lower', 'upper', 'trim_lower', 'trim_upper') for column in config['columns']):
         return {'ok': False, 'error': 'invalid_mapping'}
     if any(column.get('transform') in ('empty_to_null', 'trim_empty_to_null') and column['type'] != 'text' and not column['type'].startswith('character varying(') for column in config['columns']):
