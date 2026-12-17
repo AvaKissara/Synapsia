@@ -47,9 +47,12 @@ def main():
         sql = """
             CREATE TABLE public.compare_fixture (id bigint PRIMARY KEY, name text NOT NULL);
             INSERT INTO public.compare_fixture VALUES (1, 'Alice'), (2, 'Autre');
+            CREATE TABLE public.unique_index_fixture (id bigint PRIMARY KEY, name text NOT NULL);
+            CREATE UNIQUE INDEX unique_index_expression ON public.unique_index_fixture (lower(name)) WHERE name <> '';
             CREATE ROLE compare_reader LOGIN PASSWORD 'synthetic_reader';
             GRANT USAGE ON SCHEMA public TO compare_reader;
             GRANT SELECT ON public.compare_fixture TO compare_reader;
+            GRANT SELECT, INSERT ON public.unique_index_fixture TO compare_reader;
             CREATE TABLE public.varchar_fixture (id bigint PRIMARY KEY, label varchar(4) NOT NULL);
             INSERT INTO public.varchar_fixture VALUES (1, 'café');
             GRANT SELECT, INSERT ON public.varchar_fixture TO compare_reader;
@@ -265,7 +268,7 @@ def main():
                         raise RuntimeError('Le dépassement du seuil n’a pas été signalé')
             print('OK Seuil dépassé bloquant et seuils invalides refusés')
             checks = report['targetChecks']
-            if not checks['canSelect'] or checks['canInsert'] or checks['missingRequiredColumns'] or checks['mappedColumnsWithoutInsert'] != ['id', 'name']:
+            if not checks['canSelect'] or checks['canInsert'] or checks['missingRequiredColumns'] or checks['mappedColumnsWithoutInsert'] != ['id', 'name'] or checks['hasStandaloneUniqueIndexes']:
                 raise RuntimeError('Droits ou colonnes obligatoires mal identifiés')
             print('OK Droits de lecture et absence de droit INSERT constatés')
             blocking = [item['code'] for item in report['findings']['blocking']]
@@ -295,6 +298,21 @@ def main():
                 raise RuntimeError('Droits par colonne ou éléments à vérifier mal classés')
             print('OK Droits INSERT par colonne reconnus malgré l’absence de droit sur toute la table')
             print('OK Points bloquants et éléments à vérifier distingués')
+            if checks['hasStandaloneUniqueIndexes']:
+                raise RuntimeError('Une contrainte UNIQUE a été signalée comme index indépendant')
+            index_request = {'sourceId': source['id'], 'schema': 'public', 'table': 'unique_index_fixture',
+                             'columns': ['id', 'name'], 'createReport': True, 'rejectThreshold': 3}
+            index_status, index_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(index_request).encode(), {'Content-Type': 'application/json'})
+            if index_status != 200:
+                raise RuntimeError(f'Rapport avec index unique refusé : HTTP {index_status}')
+            index_report = index_response['report']
+            if (not index_report['targetChecks']['hasStandaloneUniqueIndexes'] or index_report['targetChecks']['hasAdditionalUniqueConstraints']
+                    or 'unique_indexes_unverified' not in [item['code'] for item in index_report['findings']['review']]):
+                raise RuntimeError('Index unique partiel et expression non signalé à examiner')
+            saved_status, saved_index_report = request(base, 'GET', '/api/local/reports/' + index_report['id'])
+            if saved_status != 200 or saved_index_report != index_report:
+                raise RuntimeError('Constat de l’index unique non conservé dans le rapport')
+            print('OK Index unique indépendant partiel et expression signalé sans doublon avec une contrainte')
             varchar_csv = 'id,label\n1,café\n2,🙂🙂🙂🙂\n3,🙂🙂🙂🙂🙂\n4,abc  \n5,a\x00b\n'.encode('utf-8')
             varchar_body = (f'--{boundary}\r\nContent-Disposition: form-data; name="delimiter"\r\n\r\n,\r\n'
                             f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="varchar.csv"\r\n'

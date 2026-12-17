@@ -17,7 +17,8 @@ public static class LocalCsvImport
     private sealed record ValueMapping(int Index, string Name, string Type, string Conversion, string Transform);
     private sealed record TargetChecks(bool CanSelect, bool CanInsert, bool RowSecurityEnabled, bool RowSecurityActive,
         bool HasCheckConstraints, bool HasForeignKeys, bool HasAdditionalUniqueConstraints, bool HasUserTriggers, bool HasRewriteRules, bool IsPartition,
-        List<string> MissingRequiredColumns, List<string> DefaultsToReview, List<string> GeneratedToReview, List<string> MappedColumnsWithoutInsert);
+        List<string> MissingRequiredColumns, List<string> DefaultsToReview, List<string> GeneratedToReview, List<string> MappedColumnsWithoutInsert,
+        bool HasStandaloneUniqueIndexes);
     private sealed record TargetComparison(int Examined, int Excluded, int Absent, int Conforming, int Conflicting, List<object> Examples, TargetChecks TargetChecks, TargetSchemaFingerprint.Signature? TargetSignature);
     private sealed record ReportFinding(string Code, string Message);
     private sealed record ReportSummary(Guid Id, DateTimeOffset GeneratedAtUtc, Guid SourceId, string Schema, string Table, int BlockingCount, int RejectThreshold, int RejectedDistinct);
@@ -576,7 +577,9 @@ public static class LocalCsvImport
                    EXISTS (SELECT 1 FROM pg_catalog.pg_trigger x WHERE x.tgrelid = c.oid AND NOT x.tgisinternal),
                    EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite x WHERE x.ev_class = c.oid AND x.rulename <> '_RETURN'),
                    a.attname, a.attnotnull, a.atthasdef, a.attgenerated <> '' OR a.attidentity <> '',
-                   pg_catalog.has_column_privilege(c.oid, a.attnum, 'INSERT')
+                   pg_catalog.has_column_privilege(c.oid, a.attnum, 'INSERT'),
+                   EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid AND i.indisunique AND NOT i.indisprimary
+                           AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint x WHERE x.conindid = i.indexrelid AND x.contype IN ('p', 'u')))
             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
             WHERE n.nspname = @schema AND c.relname = @table AND c.relkind = 'r'
@@ -588,12 +591,13 @@ public static class LocalCsvImport
         command.Parameters.AddWithValue("schema", schema); command.Parameters.AddWithValue("table", table);
         await using var reader = await command.ExecuteReaderAsync(token);
         bool? select = null; bool insert = false, rowSecurity = false, rowSecurityActive = false, partition = false;
-        bool checks = false, foreignKeys = false, unique = false, triggers = false, rules = false;
+        bool checks = false, foreignKeys = false, unique = false, triggers = false, rules = false, standaloneUniqueIndexes = false;
         var missing = new List<string>(); var defaults = new List<string>(); var generated = new List<string>(); var noInsert = new List<string>();
         while (await reader.ReadAsync(token))
         {
             select = reader.GetBoolean(0); insert = reader.GetBoolean(1); rowSecurity = reader.GetBoolean(2); rowSecurityActive = reader.GetBoolean(3); partition = reader.GetBoolean(4);
             checks = reader.GetBoolean(5); foreignKeys = reader.GetBoolean(6); unique = reader.GetBoolean(7); triggers = reader.GetBoolean(8); rules = reader.GetBoolean(9);
+            standaloneUniqueIndexes = reader.GetBoolean(15);
             var name = reader.GetString(10); var notNull = reader.GetBoolean(11); var hasDefault = reader.GetBoolean(12); var isGenerated = reader.GetBoolean(13);
             if (mappings.Any(mapping => string.Equals(mapping.Name, name, StringComparison.Ordinal)))
             {
@@ -605,7 +609,7 @@ public static class LocalCsvImport
             else if (notNull) missing.Add(name);
         }
         if (select is null) throw new InvalidOperationException("Target metadata unavailable");
-        return new TargetChecks(select.Value, insert, rowSecurity, rowSecurityActive, checks, foreignKeys, unique, triggers, rules, partition, missing, defaults, generated, noInsert);
+        return new TargetChecks(select.Value, insert, rowSecurity, rowSecurityActive, checks, foreignKeys, unique, triggers, rules, partition, missing, defaults, generated, noInsert, standaloneUniqueIndexes);
     }
 
     private static object ClassifyFindings(TargetComparison comparison, JsonElement values, bool thresholdExceeded)
@@ -623,6 +627,7 @@ public static class LocalCsvImport
         foreach (var name in checks.GeneratedToReview) review.Add(new("generation_unverified", $"La génération ou l’identité de « {name} » doit être examinée."));
         if (checks.HasCheckConstraints) review.Add(new("check_constraints_unverified", "Les contraintes CHECK présentes ne sont pas évaluées."));
         if (checks.HasAdditionalUniqueConstraints) review.Add(new("unique_constraints_unverified", "Les contraintes UNIQUE supplémentaires ne sont pas évaluées."));
+        if (checks.HasStandaloneUniqueIndexes) review.Add(new("unique_indexes_unverified", "Des index uniques supplémentaires existent ; leurs effets, y compris les index partiels ou d’expression, ne sont pas évalués."));
         if (checks.RowSecurityEnabled) review.Add(new("row_security_unverified", "La sécurité des lignes et ses effets sur la visibilité et l’insertion doivent être examinés."));
         if (values.GetProperty("invalidRows").GetInt32() > 0) review.Add(new("invalid_values", "Des valeurs sont invalides dans les contrôles effectués."));
         if (values.GetProperty("keyCheck").GetProperty("duplicateRows").GetInt32() > 0) review.Add(new("duplicate_keys", "Des clés sont dupliquées dans la source."));
