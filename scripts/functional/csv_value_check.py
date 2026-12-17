@@ -41,6 +41,15 @@ def check(path, config):
         converted = []
         for column in config['columns']:
             value = row[column['index']]
+            if column['type'] == 'text' or column['type'].startswith('character varying('):
+                if '\x00' in value:
+                    reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': 'text_nul'})
+                if column['type'].startswith('character varying('):
+                    limit = int(column['type'][len('character varying('):-1])
+                    if len(value) > limit:
+                        reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': 'text_too_long'})
+                converted.append(value)
+                continue
             if column['type'] not in ('integer', 'bigint'):
                 converted.append(value)
                 continue
@@ -94,7 +103,7 @@ def main():
         result = check(Path(sys.argv[1]), config)
     except Exception:
         result = {'ok': False, 'error': 'source_invalid'}
-    sys.stdout.write(json.dumps(result, ensure_ascii=False))
+    sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode('utf-8'))
 
 
 if __name__ == '__main__':

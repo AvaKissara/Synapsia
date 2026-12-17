@@ -107,6 +107,7 @@
   <script>
     const form = document.getElementById('import-form'), status = document.getElementById('status'), submit = document.getElementById('submit');
     let activeSource = null, activeRevision = null, currentReport = null, navigationVersion = 0, reportsVersion = 0, revisionsVersion = 0;
+    function valueReason(code) { return ({ integer_range: 'entier hors limites', integer_format: 'format entier invalide', text_too_long: 'texte trop long pour la colonne', text_nul: 'caractère nul interdit dans un texte PostgreSQL' })[code] || 'motif non reconnu'; }
     function clearReport() { currentReport = null; document.getElementById('report-section').hidden = true; document.getElementById('report-content').replaceChildren(); document.getElementById('target-signature-status').textContent = ''; }
     function showReport(report) {
       currentReport = report;
@@ -120,7 +121,7 @@
         `Cible : ${report.target.schema}.${report.target.table} · clé : ${report.target.primaryKey}`,
         report.targetSignature ? `Empreinte partielle de la cible (v${report.targetSignature.version}) : ${report.targetSignature.sha256}` : 'Ce rapport ancien ne contient pas d’empreinte de cible.',
         `Mapping : ${report.mapping.map(item => `${item.source} → ${item.target} (${item.type})`).join(' ; ')}`,
-        `${report.source.recordCount} ligne(s) lue(s) ; ${report.values.invalidRows} ligne(s) avec une valeur entière invalide.`,
+        `${report.source.recordCount} ligne(s) lue(s) ; ${report.values.invalidRows} ligne(s) avec une valeur invalide dans les contrôles effectués.`,
         `Clé : ${report.key.invalidKeyRows} invalide(s), ${report.key.duplicateGroups} groupe(s) en double, ${report.key.duplicateRows} ligne(s) concernée(s).`,
         `Cible : ${report.comparison.examined} ligne(s) comparée(s), ${report.comparison.excluded} exclue(s) ; ${report.comparison.absent} absente(s), ${report.comparison.conforming} conforme(s), ${report.comparison.conflicting} divergente(s).`,
         `Seuil : ${report.rejectionThreshold.limit} ; ${report.rejectionThreshold.detectedDistinct} ligne(s) rejetée(s) distincte(s) constatée(s) dans les contrôles partiels. Seuil ${report.rejectionThreshold.exceeded ? 'dépassé' : 'non dépassé'}.`,
@@ -133,7 +134,7 @@
       details('Points bloquants constatés', report.findings.blocking.length ? report.findings.blocking.map(item => item.message) : ['Aucun point bloquant détecté parmi les contrôles effectués.']);
       details('Éléments à vérifier', report.findings.review.map(item => item.message));
       const qualification = document.createElement('p'); qualification.className = 'hint'; qualification.textContent = 'L’absence de point bloquant détecté ne signifie pas que la migration est autorisée : ce rapport reste partiel.'; content.append(qualification);
-      details('Premières erreurs de valeurs', report.values.errors.map(row => `Ligne ${row.logicalNumber} : ` + row.reasons.map(reason => `${reason.source} → ${reason.target} : ${reason.reason === 'integer_range' ? 'hors limites' : 'format entier invalide'}`).join(' ; ')));
+      details('Premières erreurs de valeurs', report.values.errors.map(row => `Ligne ${row.logicalNumber} : ` + row.reasons.map(reason => `${reason.source} → ${reason.target} : ${valueReason(reason.reason)}`).join(' ; ')));
       details('Premiers groupes de clés dupliquées', report.key.groups.map(group => `Lignes ${group.logicalNumbers.join(', ')}${group.count > group.logicalNumbers.length ? ` et ${group.count - group.logicalNumbers.length} autre(s)` : ''}`));
       const labels = { absent: 'absente', conforming: 'présente et conforme', conflicting: 'présente et divergente' };
       details('Premières lignes comparées à la cible', report.comparison.examples.map(item => `Ligne ${item.logicalNumber} : ${labels[item.status]}`));
@@ -284,7 +285,7 @@
       try {
         const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId, schema: table.schema, table: table.name, columns, compareTarget, createReport, rejectThreshold, revisionId }) });
         const data = await response.json();
-        if (!response.ok) throw new Error(data.error === 'mapping_type_unavailable' ? 'Ce contrôle accepte uniquement les colonnes cibles text, integer et bigint existantes et non générées.' : data.error === 'source_integrity_failed' ? 'La source a été modifiée : importez une nouvelle version.' : data.error === 'revision_mismatch' ? 'La révision ne correspond plus à la source, à la cible ou à la configuration. Créez une nouvelle révision.' : data.error === 'revision_not_found' ? 'La révision enregistrée est introuvable.' : data.error === 'invalid_mapping' ? 'Vérifiez les colonnes mappées et leurs doublons.' : data.error === 'invalid_reject_threshold' ? 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.' : data.error === 'primary_key_unmapped' ? 'La clé primaire doit être mappée avant comparaison.' : data.error === 'unsupported_primary_key' ? 'La comparaison nécessite une clé primaire simple integer ou bigint non différée.' : 'La vérification est indisponible.');
+        if (!response.ok) throw new Error(data.error === 'mapping_type_unavailable' ? 'Ce contrôle accepte uniquement les colonnes cibles text, varchar(n), integer et bigint existantes et non générées.' : data.error === 'source_integrity_failed' ? 'La source a été modifiée : importez une nouvelle version.' : data.error === 'revision_mismatch' ? 'La révision ne correspond plus à la source, à la cible ou à la configuration. Créez une nouvelle révision.' : data.error === 'revision_not_found' ? 'La révision enregistrée est introuvable.' : data.error === 'invalid_mapping' ? 'Vérifiez les colonnes mappées et leurs doublons.' : data.error === 'invalid_reject_threshold' ? 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.' : data.error === 'primary_key_unmapped' ? 'La clé primaire doit être mappée avant comparaison.' : data.error === 'unsupported_primary_key' ? 'La comparaison nécessite une clé primaire simple integer ou bigint non différée.' : 'La vérification est indisponible.');
         if (!activeSource || activeSource.id !== sourceId || (createReport && (!activeRevision || activeRevision.id !== revisionId)) || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), createReport ? document.getElementById('reject-threshold').valueAsNumber : null]) !== snapshot) { result.textContent = 'La révision, le mapping ou le seuil a changé ; relancez la vérification.'; return; }
         result.replaceChildren();
         if (createReport) { showReport(data.report); history.replaceState(null, '', '#rapport-' + data.report.id); loadReports(); result.textContent = 'Rapport partiel enregistré et affiché ci-dessous.'; return; }
@@ -294,8 +295,8 @@
           if (c.examined > c.examples.length) { const more = document.createElement('p'); more.textContent = 'Seules les 50 premières lignes comparées sont affichées.'; result.append(more); }
           const limits = document.createElement('p'); limits.className = 'hint'; limits.textContent = 'Lecture ponctuelle avec le compte configuré, limitée aux valeurs mappées. Les résultats peuvent changer ; la visibilité des lignes, les contraintes et l’éligibilité à migrer restent à vérifier.'; result.append(limits); return;
         }
-        const summary = document.createElement('p'); summary.textContent = `${data.recordCount} ligne(s) examinée(s) ; ${data.invalidRows} ligne(s) avec une valeur entière invalide.`; result.append(summary);
-        if (data.errors.length) { const list = document.createElement('ul'); for (const row of data.errors) { const item = document.createElement('li'); item.textContent = `Ligne ${row.logicalNumber} : ` + row.reasons.map(reason => `${reason.source} → ${reason.target} : ${reason.reason === 'integer_range' ? 'hors limites' : 'format entier invalide'}`).join(' ; '); list.append(item); } result.append(list); }
+        const summary = document.createElement('p'); summary.textContent = `${data.recordCount} ligne(s) examinée(s) ; ${data.invalidRows} ligne(s) avec une valeur invalide dans les contrôles effectués.`; result.append(summary);
+        if (data.errors.length) { const list = document.createElement('ul'); for (const row of data.errors) { const item = document.createElement('li'); item.textContent = `Ligne ${row.logicalNumber} : ` + row.reasons.map(reason => `${reason.source} → ${reason.target} : ${valueReason(reason.reason)}`).join(' ; '); list.append(item); } result.append(list); }
         if (data.invalidRows > data.errors.length) { const more = document.createElement('p'); more.textContent = 'Seules les 50 premières lignes en erreur sont affichées.'; result.append(more); }
         const key = data.keyCheck, keySummary = document.createElement('p');
         if (key.status === 'checked') {
@@ -303,7 +304,7 @@
           if (key.groups.length) { const list = document.createElement('ul'); for (const group of key.groups) { const item = document.createElement('li'); item.textContent = `Lignes ${group.logicalNumbers.join(', ')}${group.count > group.logicalNumbers.length ? ` et ${group.count - group.logicalNumbers.length} autre(s)` : ''}`; list.append(item); } result.append(list); }
           if (key.duplicateGroups > key.groups.length) { const more = document.createElement('p'); more.textContent = 'Seuls les 50 premiers groupes sont affichés.'; result.append(more); }
         } else { keySummary.textContent = key.status === 'primary_key_unmapped' ? 'Clé primaire non contrôlée : elle n’est pas mappée.' : 'Clé non contrôlée : seule une clé primaire simple integer ou bigint non différée est prise en charge.'; result.append(keySummary); }
-        const limits = document.createElement('p'); limits.className = 'hint'; limits.textContent = 'Contrôle sans écriture : faisabilité de conversion des entiers, sans espace ni conversion implicite. Contraintes, conflits en cible et éligibilité à la migration restent à vérifier.'; result.append(limits);
+        const limits = document.createElement('p'); limits.className = 'hint'; limits.textContent = 'Contrôle sans écriture : faisabilité de conversion des entiers, caractère nul dans les textes et longueur des varchar(n), sans modification des valeurs. Contraintes, conflits en cible et éligibilité à la migration restent à vérifier.'; result.append(limits);
       } catch (error) { result.textContent = error.message; }
     }
     document.getElementById('check-values').addEventListener('click', checkValues);

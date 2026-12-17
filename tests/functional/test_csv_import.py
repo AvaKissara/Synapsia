@@ -20,6 +20,24 @@ API = ROOT / "apps" / "api" / "Synapsia.Api" / "Synapsia.Api.csproj"
 
 
 class CsvInspectionTests(unittest.TestCase):
+    def test_text_validation_unicode_boundaries_nul_and_distinct_rejections(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = 'id,label,note\n1,café,ok\n2,🙂🙂🙂🙂,ok\n3,🙂🙂🙂🙂🙂,ok\n4,abc  ,ok\n5,a\x00b,ok\n6,long\x00,\x00\n'.encode('utf-8')
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ',', 'headers': ['id', 'label', 'note'],
+                      'columns': [{'index': 0, 'name': 'id', 'type': 'bigint'}, {'index': 1, 'name': 'label', 'type': 'character varying(4)'}, {'index': 2, 'name': 'note', 'type': 'text'}],
+                      'keyStatus': 'checked', 'keyIndex': 0, 'compareTarget': True}
+            result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+            actual = json.loads(result.stdout)
+            self.assertEqual(actual['invalidRows'], 4)
+            self.assertEqual(actual['keyCheck']['sourceRejectedRows'], 4)
+            self.assertEqual([row['logicalNumber'] for row in actual['errors']], [3, 4, 5, 6])
+            self.assertEqual([reason['reason'] for reason in actual['errors'][3]['reasons']], ['text_nul', 'text_too_long', 'text_nul'])
+            self.assertEqual([item['logicalNumber'] for item in actual['candidates']], [1, 2])
+            self.assertNotIn('🙂', json.dumps(actual['errors'], ensure_ascii=False))
+
     def test_primary_key_duplicates_use_numeric_equality_across_full_file(self):
         script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
         with tempfile.TemporaryDirectory() as temp:

@@ -50,6 +50,9 @@ def main():
             CREATE ROLE compare_reader LOGIN PASSWORD 'synthetic_reader';
             GRANT USAGE ON SCHEMA public TO compare_reader;
             GRANT SELECT ON public.compare_fixture TO compare_reader;
+            CREATE TABLE public.varchar_fixture (id bigint PRIMARY KEY, label varchar(4) NOT NULL);
+            INSERT INTO public.varchar_fixture VALUES (1, 'café');
+            GRANT SELECT, INSERT ON public.varchar_fixture TO compare_reader;
             CREATE TABLE public.check_fixture (
                 id bigint PRIMARY KEY, name text NOT NULL, required text NOT NULL,
                 defaulted text DEFAULT 'synthetic', generated text GENERATED ALWAYS AS (name || '!') STORED,
@@ -267,6 +270,29 @@ def main():
                 raise RuntimeError('Droits par colonne ou éléments à vérifier mal classés')
             print('OK Droits INSERT par colonne reconnus malgré l’absence de droit sur toute la table')
             print('OK Points bloquants et éléments à vérifier distingués')
+            varchar_csv = 'id,label\n1,café\n2,🙂🙂🙂🙂\n3,🙂🙂🙂🙂🙂\n4,abc  \n5,a\x00b\n'.encode('utf-8')
+            varchar_body = (f'--{boundary}\r\nContent-Disposition: form-data; name="delimiter"\r\n\r\n,\r\n'
+                            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="varchar.csv"\r\n'
+                            'Content-Type: text/csv\r\n\r\n').encode() + varchar_csv + f'\r\n--{boundary}--\r\n'.encode()
+            varchar_status, varchar_source = request(base, 'POST', '/api/local/sources', varchar_body, {'Content-Type': 'multipart/form-data; boundary=' + boundary})
+            if varchar_status != 201:
+                raise RuntimeError(f'Import varchar refusé : HTTP {varchar_status}, {varchar_source}')
+            varchar_request = {'sourceId': varchar_source['id'], 'schema': 'public', 'table': 'varchar_fixture',
+                               'columns': ['id', 'label'], 'createReport': True, 'rejectThreshold': 3}
+            varchar_status, varchar_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(varchar_request).encode(), {'Content-Type': 'application/json'})
+            if varchar_status != 200:
+                raise RuntimeError(f'Contrôle varchar refusé : HTTP {varchar_status}, {varchar_response}')
+            varchar_report = varchar_response['report']
+            varchar_comparison = varchar_report['comparison']
+            if (varchar_report['values']['invalidRows'] != 3 or varchar_comparison['examined'] != 2 or varchar_comparison['excluded'] != 3
+                    or varchar_comparison['conforming'] != 1 or varchar_comparison['absent'] != 1
+                    or [row['reasons'][0]['reason'] for row in varchar_report['values']['errors']] != ['text_too_long', 'text_too_long', 'text_nul']
+                    or varchar_report['rejectionThreshold']['detectedDistinct'] != 3 or varchar_report['rejectionThreshold']['exceeded']):
+                raise RuntimeError('Résultats varchar incorrects')
+            if 'café' in json.dumps(varchar_report, ensure_ascii=False) or '🙂' in json.dumps(varchar_report, ensure_ascii=False):
+                raise RuntimeError('Valeurs texte présentes dans le rapport')
+            print('OK varchar : bornes Unicode, espaces excédentaires et caractère nul contrôlés')
+            print('OK Comparaison varchar et bilan de rejets sans valeur brute')
             final = command('docker', 'exec', container, 'psql', '-X', '-A', '-t', '-U', 'postgres', '-c',
                             "SELECT string_agg(id::text || ':' || name, ',' ORDER BY id) FROM public.compare_fixture")
             if final != '1:Alice,2:Autre':

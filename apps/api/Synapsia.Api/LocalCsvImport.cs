@@ -309,7 +309,7 @@ public static class LocalCsvImport
                 for (var index = 0; index < request.Columns.Length; index++)
                 {
                     var name = request.Columns[index]; if (name.Length == 0) continue;
-                    if (!target.TryGetValue(name, out var column) || column.Generated || column.Type is not ("text" or "integer" or "bigint"))
+                    if (!target.TryGetValue(name, out var column) || column.Generated || !IsSupportedValueType(column.Type))
                         return Results.UnprocessableEntity(new { error = "mapping_type_unavailable" });
                     mappings.Add(new ValueMapping(index, name, column.Type));
                 }
@@ -354,7 +354,7 @@ public static class LocalCsvImport
                                 key = result.RootElement.GetProperty("keyCheck").Clone(), comparison, targetChecks = comparison.TargetChecks, targetSignature = comparison.TargetSignature,
                                 rejectionThreshold = new { limit = request.RejectThreshold.Value, detectedDistinct = rejected, sourceRejected = sourceRejects, targetConflicts = comparison.Conflicting, exceeded },
                                 findings = ClassifyFindings(comparison, result.RootElement, exceeded),
-                                limitations = new[] { "numeric_conversion_feasibility_only", "single_integer_primary_key_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
+                                limitations = new[] { "integer_conversion_feasibility_only", "text_nul_and_varchar_length_only", "single_integer_primary_key_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
                             };
                             var reportsRoot = Path.Combine(root, "reports");
                             var staging = Path.Combine(reportsRoot, reportId.ToString("N") + ".pending");
@@ -441,6 +441,17 @@ public static class LocalCsvImport
         }
     }
 
+    private static bool IsTextValueType(string type)
+    {
+        if (type == "text") return true;
+        const string prefix = "character varying(";
+        return type.StartsWith(prefix, StringComparison.Ordinal) && type.EndsWith(')')
+            && int.TryParse(type.AsSpan(prefix.Length, type.Length - prefix.Length - 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var length)
+            && length is > 0 and <= 10_485_760;
+    }
+
+    private static bool IsSupportedValueType(string type) => type is "integer" or "bigint" || IsTextValueType(type);
+
     private static async Task<TargetComparison> CompareTarget(string connectionString, string schema, string table, string key, List<ValueMapping> mappings, JsonElement result, bool captureSignature, CancellationToken token)
     {
         var candidates = result.GetProperty("candidates").EnumerateArray().Select(e => e.Clone()).ToArray();
@@ -481,7 +492,7 @@ public static class LocalCsvImport
                     var expected = row.GetProperty("values"); var equal = true;
                     for (var index = 0; index < mappings.Count; index++)
                     {
-                        if (actual[index] is null || (mappings[index].Type == "text"
+                        if (actual[index] is null || (IsTextValueType(mappings[index].Type)
                             ? !string.Equals((string)actual[index]!, expected[index].GetString(), StringComparison.Ordinal)
                             : Convert.ToInt64(actual[index]) != expected[index].GetInt64())) { equal = false; break; }
                     }
@@ -552,7 +563,7 @@ public static class LocalCsvImport
         if (checks.HasCheckConstraints) review.Add(new("check_constraints_unverified", "Les contraintes CHECK présentes ne sont pas évaluées."));
         if (checks.HasAdditionalUniqueConstraints) review.Add(new("unique_constraints_unverified", "Les contraintes UNIQUE supplémentaires ne sont pas évaluées."));
         if (checks.RowSecurityEnabled) review.Add(new("row_security_unverified", "La sécurité des lignes et ses effets sur la visibilité et l’insertion doivent être examinés."));
-        if (values.GetProperty("invalidRows").GetInt32() > 0) review.Add(new("invalid_values", "Des valeurs entières sont invalides dans les contrôles effectués."));
+        if (values.GetProperty("invalidRows").GetInt32() > 0) review.Add(new("invalid_values", "Des valeurs sont invalides dans les contrôles effectués."));
         if (values.GetProperty("keyCheck").GetProperty("duplicateRows").GetInt32() > 0) review.Add(new("duplicate_keys", "Des clés sont dupliquées dans la source."));
         if (comparison.Conflicting > 0) review.Add(new("target_conflicts", "Des lignes divergent de la cible visible."));
         review.Add(new("simulation_incomplete", "La signature de la cible, les autres contraintes et les règles de migration ne sont pas validées ; d’autres rejets peuvent apparaître."));
