@@ -20,6 +20,30 @@ API = ROOT / "apps" / "api" / "Synapsia.Api" / "Synapsia.Api.csproj"
 
 
 class CsvInspectionTests(unittest.TestCase):
+    def test_explicit_trim_precedes_conversion_and_composite_key_checks(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = 'region;code;day\n FR ; 01 ; 2024-02-29 \nFR;1;bad\n \u2003 ;2;2024-01-01\né; 3 ;2024-01-01\ne\u0301;3;2024-01-01\n X Y ; 4 ;2024-01-01\n'.encode('utf-8')
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ';', 'headers': ['region', 'code', 'day'],
+                      'columns': [{'index': 0, 'name': 'region', 'type': 'text', 'transform': 'trim'},
+                                  {'index': 1, 'name': 'code', 'type': 'integer', 'transform': 'trim'},
+                                  {'index': 2, 'name': 'day', 'type': 'date', 'conversion': 'date_yyyy_mm_dd', 'transform': 'trim'}],
+                      'keyStatus': 'checked', 'keyIndices': [0, 1], 'compareTarget': True}
+            result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+            actual = json.loads(result.stdout)
+            self.assertEqual(actual['keyCheck']['duplicateGroups'], 1)
+            self.assertEqual(actual['keyCheck']['groups'][0]['logicalNumbers'], [1, 2])
+            self.assertEqual(actual['keyCheck']['invalidKeyRows'], 1)
+            self.assertEqual(actual['keyCheck']['sourceRejectedRows'], 3)
+            self.assertEqual(actual['invalidRows'], 2)
+            self.assertEqual([item['key'] for item in actual['candidates']], [['é', 3], ['e\u0301', 3], ['X Y', 4]])
+            self.assertEqual(path.read_bytes(), data)
+            config['columns'][0]['transform'] = 'unknown'
+            result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+            self.assertEqual(json.loads(result.stdout)['error'], 'invalid_mapping')
+
     def test_composite_primary_key_groups_full_tuples_and_partial_failures(self):
         script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
         with tempfile.TemporaryDirectory() as temp:
@@ -448,6 +472,7 @@ class LocalImportTests(unittest.TestCase):
         status, body = self.request('GET', '/api/local/revisions/' + revision_id)
         self.assertEqual(status, 200)
         revision['configuration']['conversions'] = None
+        revision['configuration']['transforms'] = None
         self.assertEqual(json.loads(body), revision)
         status, body = self.request('GET', '/api/local/revisions')
         self.assertEqual(status, 200)
@@ -514,6 +539,18 @@ class RevisionCreationTests(unittest.TestCase):
                 status, _ = self.request('POST', '/api/local/revisions', json.dumps(revision_body).encode(), headers)
                 self.assertEqual(status, 400)
                 revision_body['conversions'] = ['none', 'date_yyyy_mm_dd']
+                revision_body['transforms'] = ['trim', 'none']
+                status, body = self.request('POST', '/api/local/revisions', json.dumps(revision_body).encode(), headers)
+                self.assertEqual(status, 201, body)
+                trimmed_revision = json.loads(body)
+                changed = {'sourceId': source['id'], 'schema': 'public', 'table': 'clients', 'columns': ['id', 'name'], 'rejectThreshold': 0, 'createReport': True, 'revisionId': trimmed_revision['id'], 'conversions': ['none', 'date_yyyy_mm_dd'], 'transforms': ['none', 'none']}
+                status, body = self.request('POST', '/api/local/target/check-values', json.dumps(changed).encode(), headers)
+                self.assertEqual(status, 409, body)
+                self.assertEqual(json.loads(body)['error'], 'revision_mismatch')
+                revision_body['transforms'] = ['unknown', 'none']
+                status, _ = self.request('POST', '/api/local/revisions', json.dumps(revision_body).encode(), headers)
+                self.assertEqual(status, 400)
+                revision_body['transforms'] = ['trim', 'none']
                 path = Path(temp) / source['id'].replace('-', '') / 'source.csv'
                 path.write_bytes(b'id,name\n1,ALICE\n')
                 status, body = self.request('POST', '/api/local/revisions', json.dumps(revision_body).encode(), headers)

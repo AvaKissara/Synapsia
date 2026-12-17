@@ -141,7 +141,7 @@ def main():
             report = response['report']
             if (report['status'] != 'partial' or report['source']['id'] != source['id'] or report['source']['sha256'] != source['sha256']
                     or report['target']['table'] != 'compare_fixture' or report['target']['primaryKey'] != 'id'
-                    or report['mapping'] != [{'source': 'id', 'target': 'id', 'type': 'bigint', 'conversion': 'none'}, {'source': 'name', 'target': 'name', 'type': 'text', 'conversion': 'none'}]
+                    or report['mapping'] != [{'source': 'id', 'target': 'id', 'type': 'bigint', 'conversion': 'none', 'transform': 'none'}, {'source': 'name', 'target': 'name', 'type': 'text', 'conversion': 'none', 'transform': 'none'}]
                     or report['values']['invalidRows'] != 1 or report['key']['duplicateRows'] != 2
                     or report['rejectionThreshold'] != {'limit': 4, 'detectedDistinct': 4, 'sourceRejected': 3, 'targetConflicts': 1, 'exceeded': False}
                     or any(report['comparison'].get(key) != value for key, value in expected.items())):
@@ -225,7 +225,7 @@ def main():
                     'GRANT SELECT ON public.compare_fixture TO compare_reader')
             expect_signature('unchanged')
             print('OK Perte du droit de lecture signalée comme cible inaccessible')
-            if report['configuration'] != {'columns': ['id', 'name'], 'rejectThreshold': 4, 'conversions': ['none', 'none']}:
+            if report['configuration'] != {'columns': ['id', 'name'], 'rejectThreshold': 4, 'conversions': ['none', 'none'], 'transforms': ['none', 'none']}:
                 raise RuntimeError('Configuration du rapport incorrecte')
             status, restored = request(base, 'GET', '/api/local/reports/' + report['id'])
             if status != 200 or restored != report:
@@ -447,6 +447,38 @@ def main():
             if composite_status != 422 or composite_response.get('error') != 'unsupported_text_collation':
                 raise RuntimeError('Collation composite non compatible acceptée')
             print('OK Composante manquante et collation composite incompatible refusées')
+            trim_csv = b'id,name\n 1 , Alice \n 2 , Bob \n 3 , Charlie \n 4 , D \n04,E\n x , Invalid \n'
+            trim_body = (f'--{boundary}\r\nContent-Disposition: form-data; name="delimiter"\r\n\r\n,\r\n'
+                         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="trim.csv"\r\n'
+                         'Content-Type: text/csv\r\n\r\n').encode() + trim_csv + f'\r\n--{boundary}--\r\n'.encode()
+            trim_status, trim_source = request(base, 'POST', '/api/local/sources', trim_body, {'Content-Type': 'multipart/form-data; boundary=' + boundary})
+            if trim_status != 201:
+                raise RuntimeError(f'Import pour trim refusé : HTTP {trim_status}, {trim_source}')
+            trim_check = {'sourceId': trim_source['id'], 'schema': 'public', 'table': 'compare_fixture', 'columns': ['id', 'name']}
+            trim_status, trim_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(trim_check).encode(), {'Content-Type': 'application/json'})
+            if trim_status != 200 or trim_response['invalidRows'] != 5:
+                raise RuntimeError('Des espaces ont été retirés implicitement')
+            trim_revision_data = {'sourceId': trim_source['id'], 'sourceSha256': trim_source['sha256'], 'schema': 'public', 'table': 'compare_fixture',
+                                  'columns': ['id', 'name'], 'rejectThreshold': 4, 'transforms': ['trim', 'trim']}
+            trim_status, trim_revision = request(base, 'POST', '/api/local/revisions', json.dumps(trim_revision_data).encode(), {'Content-Type': 'application/json'})
+            if trim_status != 201 or trim_revision['configuration']['transforms'] != ['trim', 'trim']:
+                raise RuntimeError('Révision avec trim non enregistrée')
+            trim_check.update({'transforms': ['trim', 'trim'], 'revisionId': trim_revision['id'], 'createReport': True, 'rejectThreshold': 4})
+            trim_status, trim_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(trim_check).encode(), {'Content-Type': 'application/json'})
+            if trim_status != 200:
+                raise RuntimeError(f'Contrôle avec trim refusé : HTTP {trim_status}, {trim_response}')
+            trim_report = trim_response['report']; trim_comparison = trim_report['comparison']
+            if (trim_report['revisionId'] != trim_revision['id'] or trim_report['configuration']['transforms'] != ['trim', 'trim']
+                    or trim_report['values']['invalidRows'] != 1 or trim_report['key']['duplicateRows'] != 2
+                    or trim_report['key']['sourceRejectedRows'] != 3 or trim_report['rejectionThreshold']['detectedDistinct'] != 4
+                    or trim_comparison['examined'] != 3 or trim_comparison['conforming'] != 1 or trim_comparison['conflicting'] != 1 or trim_comparison['absent'] != 1):
+                raise RuntimeError('Résultats de trim incorrects')
+            trim_check['transforms'] = ['none', 'trim']
+            trim_status, trim_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(trim_check).encode(), {'Content-Type': 'application/json'})
+            if trim_status != 409 or trim_response.get('error') != 'revision_mismatch':
+                raise RuntimeError('Modification de trim dans la révision acceptée')
+            print('OK Espaces conservés par défaut et trim explicite avant conversion')
+            print('OK Clés transformées, bilan et comparaison cohérents ; révision figée')
             final = command('docker', 'exec', container, 'psql', '-X', '-A', '-t', '-U', 'postgres', '-c',
                             "SELECT string_agg(id::text || ':' || name, ',' ORDER BY id) FROM public.compare_fixture")
             if final != '1:Alice,2:Autre':
