@@ -531,14 +531,15 @@ public static class LocalCsvImport
             {
                 var number = row.GetProperty("logicalNumber").GetInt32();
                 string status;
+                var differingColumns = new List<string>();
                 var sourceKey = SourceKey(row);
                 if (!found.TryGetValue(sourceKey, out var actual)) { absent++; status = "absent"; }
                 else
                 {
-                    var expected = row.GetProperty("values"); var equal = true;
+                    var expected = row.GetProperty("values");
                     for (var index = 0; index < mappings.Count; index++)
                     {
-                        if (actual[index] is null) { equal = false; break; }
+                        if (actual[index] is null) { differingColumns.Add(mappings[index].Name); continue; }
                         var matches = mappings[index].Type switch {
                             "date" => string.Equals((string)actual[index]!, expected[index].GetString(), StringComparison.Ordinal),
                             "boolean" => (bool)actual[index]! == expected[index].GetBoolean(),
@@ -547,11 +548,11 @@ public static class LocalCsvImport
                             _ when IsTextValueType(mappings[index].Type) => string.Equals((string)actual[index]!, expected[index].GetString(), StringComparison.Ordinal),
                             _ => Convert.ToInt64(actual[index]) == expected[index].GetInt64()
                         };
-                        if (!matches) { equal = false; break; }
+                        if (!matches) differingColumns.Add(mappings[index].Name);
                     }
-                    if (equal) { conforming++; status = "conforming"; } else { conflicting++; status = "conflicting"; }
+                    if (differingColumns.Count == 0) { conforming++; status = "conforming"; } else { conflicting++; status = "conflicting"; }
                 }
-                if (examples.Count < 50) examples.Add(new { logicalNumber = number, status });
+                if (examples.Count < 50) examples.Add(new { logicalNumber = number, status, differingColumns });
             }
         }
         return new TargetComparison(candidates.Length, result.GetProperty("recordCount").GetInt32() - candidates.Length, absent, conforming, conflicting, examples, targetChecks, targetSignature);

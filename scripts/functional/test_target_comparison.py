@@ -125,8 +125,9 @@ def main():
             if any(result.get(key) != value for key, value in expected.items()):
                 raise RuntimeError(f'Compteurs inattendus : {result}')
             examples = result['examples']
-            if examples != [{'logicalNumber': 1, 'status': 'conforming'}, {'logicalNumber': 2, 'status': 'conflicting'},
-                            {'logicalNumber': 3, 'status': 'absent'}]:
+            if examples != [{'logicalNumber': 1, 'status': 'conforming', 'differingColumns': []},
+                            {'logicalNumber': 2, 'status': 'conflicting', 'differingColumns': ['name']},
+                            {'logicalNumber': 3, 'status': 'absent', 'differingColumns': []}]:
                 raise RuntimeError(f'Classements inattendus : {examples}')
             print('OK Une ligne conforme, une divergente et une absente')
             print('OK Deux lignes à clé dupliquée et une clé invalide exclues')
@@ -139,6 +140,8 @@ def main():
             if status != 200:
                 raise RuntimeError(f'Rapport refusé : HTTP {status}, {response}')
             report = response['report']
+            if report['comparison']['examples'] != examples:
+                raise RuntimeError('Colonnes divergentes absentes du rapport')
             if (report['status'] != 'partial' or report['source']['id'] != source['id'] or report['source']['sha256'] != source['sha256']
                     or report['target']['table'] != 'compare_fixture' or report['target']['primaryKey'] != 'id'
                     or report['mapping'] != [{'source': 'id', 'target': 'id', 'type': 'bigint', 'conversion': 'none', 'transform': 'none'}, {'source': 'name', 'target': 'name', 'type': 'text', 'conversion': 'none', 'transform': 'none'}]
@@ -312,7 +315,7 @@ def main():
                 raise RuntimeError('Valeurs texte présentes dans le rapport')
             print('OK varchar : bornes Unicode, espaces excédentaires et caractère nul contrôlés')
             print('OK Comparaison varchar et bilan de rejets sans valeur brute')
-            typed_csv = b'id,day,active\n1,2024-02-29,true\n2,2024-02-29,true\n3,2023-02-29,false\n4,20240229,true\n5,2024-01-01,TRUE\n6,0000-01-01,false\n7,2025-01-01,false\n8,9999-12-31,true\n9,0001-01-01,false\n'
+            typed_csv = b'id,day,active\n1,2024-02-29,true\n2,2024-03-01,true\n3,2023-02-29,false\n4,20240229,true\n5,2024-01-01,TRUE\n6,0000-01-01,false\n7,2025-01-01,false\n8,9999-12-31,true\n9,0001-01-01,false\n'
             typed_body = (f'--{boundary}\r\nContent-Disposition: form-data; name="delimiter"\r\n\r\n,\r\n'
                           f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="typed.csv"\r\n'
                           'Content-Type: text/csv\r\n\r\n').encode() + typed_csv + f'\r\n--{boundary}--\r\n'.encode()
@@ -336,6 +339,10 @@ def main():
                     or typed_report['rejectionThreshold']['detectedDistinct'] != 7 or typed_report['rejectionThreshold']['exceeded']
                     or typed_report['configuration']['conversions'] != typed_revision_request['conversions']):
                 raise RuntimeError('Résultats date et booléen incorrects')
+            typed_examples = {item['logicalNumber']: item for item in typed_comparison['examples']}
+            if typed_examples[2]['differingColumns'] != ['day', 'active']:
+                raise RuntimeError('Les deux colonnes divergentes ne sont pas identifiées')
+            print('OK Colonnes divergentes identifiées sans afficher les valeurs')
             typed_check['conversions'] = ['none', 'none', 'bool_true_false']
             typed_status, typed_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(typed_check).encode(), {'Content-Type': 'application/json'})
             if typed_status != 409 or typed_response.get('error') != 'revision_mismatch':
