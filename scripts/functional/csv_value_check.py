@@ -29,7 +29,8 @@ def check(path, config):
     invalid_numbers = set()
     count = 0
     key_status = config.get('keyStatus', 'unsupported_primary_key')
-    key_index = config.get('keyIndex', -1)
+    key_indices = config.get('keyIndices', [config.get('keyIndex', -1)])
+    key_positions = {index: position for position, index in enumerate(key_indices)}
     keys = {}
     invalid_keys = 0
     candidates = []
@@ -39,7 +40,7 @@ def check(path, config):
             return {'ok': False, 'error': 'source_invalid'}
         check_values(row)
         reasons = []
-        key_value = None
+        key_parts = [None] * len(key_indices)
         converted = []
         for column in config['columns']:
             value = row[column['index']]
@@ -71,7 +72,7 @@ def check(path, config):
                     converted.append(value == 'true')
                 continue
             if column['type'] == 'text' or column['type'].startswith('character varying('):
-                is_key = key_status == 'checked' and column['index'] == key_index
+                is_key = key_status == 'checked' and column['index'] in key_positions
                 key_valid = True
                 if '\x00' in value:
                     reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': 'text_nul'})
@@ -85,7 +86,7 @@ def check(path, config):
                     reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': 'empty_key'})
                     key_valid = False
                 if is_key and key_valid:
-                    key_value = value
+                    key_parts[key_positions[column['index']]] = value
                 converted.append(value)
                 continue
             if column['type'] not in ('integer', 'bigint'):
@@ -107,8 +108,11 @@ def check(path, config):
                 converted.append(None)
                 continue
             converted.append(number)
-            if key_status == 'checked' and column['index'] == key_index:
-                key_value = number
+            if key_status == 'checked' and column['index'] in key_positions:
+                key_parts[key_positions[column['index']]] = number
+        key_value = None
+        if key_status == 'checked' and key_parts and all(part is not None for part in key_parts):
+            key_value = key_parts[0] if len(key_parts) == 1 else tuple(key_parts)
         if key_status == 'checked':
             if key_value is None:
                 invalid_keys += 1
@@ -123,7 +127,9 @@ def check(path, config):
             candidates.append({'logicalNumber': count, 'key': key_value, 'values': converted})
     key_check = {'status': key_status}
     if key_status == 'checked':
-        key_check['type'] = next(column['type'] for column in config['columns'] if column['index'] == key_index)
+        key_types = [next(column['type'] for column in config['columns'] if column['index'] == index) for index in key_indices]
+        key_check['type'] = key_types[0] if len(key_types) == 1 else 'composite'
+        key_check['types'] = key_types
         duplicates = [numbers for numbers in keys.values() if len(numbers) > 1]
         duplicate_numbers = {number for group in duplicates for number in group}
         key_check.update({'invalidKeyRows': invalid_keys, 'duplicateGroups': len(duplicates),

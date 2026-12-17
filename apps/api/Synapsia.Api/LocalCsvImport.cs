@@ -289,20 +289,24 @@ public static class LocalCsvImport
                         || !LocalRevisions.NormalizeConversions(revision.Configuration.Columns, revision.Configuration.Conversions)!.SequenceEqual(conversions, StringComparer.Ordinal))
                         return Results.Conflict(new { error = "revision_mismatch" });
                 }
-                var target = new Dictionary<string, (string Type, bool Generated, bool SinglePrimaryKey, bool TextKeyCompatible)>(StringComparer.Ordinal);
+                var target = new Dictionary<string, (string Type, bool Generated, int PrimaryPosition, bool TextKeyCompatible)>(StringComparer.Ordinal);
                 await using (var connection = new NpgsqlConnection(connectionString))
                 {
                     await connection.OpenAsync(http.RequestAborted);
                     const string query = """
                         SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attgenerated <> '' OR a.attidentity <> '',
-                               EXISTS (SELECT 1 FROM pg_catalog.pg_constraint p WHERE p.conrelid = c.oid AND p.contype = 'p'
-                                       AND NOT p.condeferrable AND pg_catalog.cardinality(p.conkey) = 1 AND p.conkey[1] = a.attnum),
+                               COALESCE((SELECT k.position::integer FROM pg_catalog.pg_constraint p
+                                       JOIN pg_catalog.pg_index i ON i.indexrelid = p.conindid
+                                       CROSS JOIN LATERAL pg_catalog.unnest(p.conkey) WITH ORDINALITY AS k(attnum, position)
+                                       WHERE p.conrelid = c.oid AND p.contype = 'p' AND NOT p.condeferrable AND p.convalidated
+                                         AND k.attnum = a.attnum AND i.indisvalid AND i.indisready AND i.indisunique), 0),
                                EXISTS (SELECT 1 FROM pg_catalog.pg_constraint p
                                        JOIN pg_catalog.pg_index i ON i.indexrelid = p.conindid
-                                       JOIN pg_catalog.pg_collation col ON col.oid = i.indcollation[0]
+                                       CROSS JOIN LATERAL pg_catalog.unnest(p.conkey) WITH ORDINALITY AS k(attnum, position)
+                                       JOIN pg_catalog.pg_collation col ON col.oid = i.indcollation[(k.position - 1)::integer]
                                        JOIN pg_catalog.pg_namespace cn ON cn.oid = col.collnamespace
-                                       WHERE p.conrelid = c.oid AND p.contype = 'p' AND NOT p.condeferrable
-                                         AND pg_catalog.cardinality(p.conkey) = 1 AND p.conkey[1] = a.attnum AND i.indisvalid AND i.indisready AND i.indisunique
+                                       WHERE p.conrelid = c.oid AND p.contype = 'p' AND NOT p.condeferrable AND p.convalidated
+                                         AND k.attnum = a.attnum AND i.indisvalid AND i.indisready AND i.indisunique
                                          AND a.attcollation = col.oid AND cn.nspname = 'pg_catalog' AND col.collname = 'C'
                                          AND col.collisdeterministic AND pg_catalog.current_setting('server_encoding') = 'UTF8')
                         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -314,7 +318,7 @@ public static class LocalCsvImport
                     await using var command = new NpgsqlCommand(query, connection) { CommandTimeout = 10 };
                     command.Parameters.AddWithValue("schema", request.Schema); command.Parameters.AddWithValue("table", request.Table);
                     await using var reader = await command.ExecuteReaderAsync(http.RequestAborted);
-                    while (await reader.ReadAsync(http.RequestAborted)) target[reader.GetString(0)] = (reader.GetString(1), reader.GetBoolean(2), reader.GetBoolean(3), reader.GetBoolean(4));
+                    while (await reader.ReadAsync(http.RequestAborted)) target[reader.GetString(0)] = (reader.GetString(1), reader.GetBoolean(2), reader.GetInt32(3), reader.GetBoolean(4));
                 }
                 var mappings = new List<ValueMapping>();
                 for (var index = 0; index < request.Columns.Length; index++)
@@ -327,12 +331,11 @@ public static class LocalCsvImport
                         return Results.UnprocessableEntity(new { error = "mapping_conversion_mismatch" });
                     mappings.Add(new ValueMapping(index, name, column.Type, conversions[index]));
                 }
-                var primary = target.Where(pair => pair.Value.SinglePrimaryKey).Select(pair => pair.Key).SingleOrDefault();
-                var primaryType = primary is null ? null : target[primary].Type;
-                var keyIndex = primary is null ? -1 : Array.IndexOf(request.Columns, primary);
-                var keyStatus = primary is null || !(primaryType is "integer" or "bigint" || IsTextValueType(primaryType!)) ? "unsupported_primary_key"
-                    : IsTextValueType(primaryType!) && !target[primary!].TextKeyCompatible ? "unsupported_text_collation"
-                    : keyIndex < 0 ? "primary_key_unmapped" : "checked";
+                var primary = target.Where(pair => pair.Value.PrimaryPosition > 0).OrderBy(pair => pair.Value.PrimaryPosition).Select(pair => pair.Key).ToArray();
+                var keyIndices = primary.Select(name => Array.IndexOf(request.Columns, name)).ToArray();
+                var keyStatus = primary.Length == 0 || primary.Length > 32 || primary.Any(name => !(target[name].Type is "integer" or "bigint" || IsTextValueType(target[name].Type))) ? "unsupported_primary_key"
+                    : primary.Any(name => IsTextValueType(target[name].Type) && !target[name].TextKeyCompatible) ? "unsupported_text_collation"
+                    : keyIndices.Any(index => index < 0) ? "primary_key_unmapped" : "checked";
                 var compareTarget = request.CompareTarget || request.CreateReport;
                 if (compareTarget && keyStatus != "checked") return Results.UnprocessableEntity(new { error = keyStatus });
                 var script = Path.Combine(Path.GetDirectoryName(inspector)!, "csv_value_check.py");
@@ -344,7 +347,7 @@ public static class LocalCsvImport
                 {
                     var output = process.StandardOutput.ReadToEndAsync(http.RequestAborted);
                     var stderr = process.StandardError.ReadToEndAsync(http.RequestAborted);
-                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings, keyStatus, keyIndex, keyType = primaryType, compareTarget }, JsonOptions, http.RequestAborted);
+                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings, keyStatus, keyIndices, compareTarget }, JsonOptions, http.RequestAborted);
                     process.StandardInput.Close();
                     await process.WaitForExitAsync(http.RequestAborted);
                     var text = await output; await stderr;
@@ -353,7 +356,7 @@ public static class LocalCsvImport
                     if (!result.RootElement.GetProperty("ok").GetBoolean()) return Results.Conflict(new { error = result.RootElement.GetProperty("error").GetString() });
                     if (compareTarget)
                     {
-                        var comparison = await CompareTarget(connectionString, request.Schema, request.Table, primary!, mappings, result.RootElement, request.CreateReport, http.RequestAborted);
+                        var comparison = await CompareTarget(connectionString, request.Schema, request.Table, primary, mappings, result.RootElement, request.CreateReport, http.RequestAborted);
                         if (request.CreateReport)
                         {
                             var sourceRejects = result.RootElement.GetProperty("keyCheck").GetProperty("sourceRejectedRows").GetInt32();
@@ -364,14 +367,14 @@ public static class LocalCsvImport
                             var report = new {
                                 id = reportId, version = 1, generatedAtUtc = DateTimeOffset.UtcNow, status = "partial", revisionId = request.RevisionId,
                                 source = new { id = info.Id, sha256 = info.Sha256, delimiter = info.Delimiter, recordCount = result.RootElement.GetProperty("recordCount").GetInt32() },
-                                target = new { schema = request.Schema, table = request.Table, primaryKey = primary },
+                                target = new { schema = request.Schema, table = request.Table, primaryKey = string.Join(" + ", primary), primaryKeys = primary },
                                 configuration = new { columns = request.Columns, rejectThreshold = request.RejectThreshold.Value, conversions },
                                 mapping = mappings.Select(m => new { source = headers[m.Index], target = m.Name, type = m.Type, conversion = m.Conversion }).ToArray(),
                                 values = new { invalidRows = result.RootElement.GetProperty("invalidRows").GetInt32(), errors = result.RootElement.GetProperty("errors").Clone() },
                                 key = result.RootElement.GetProperty("keyCheck").Clone(), comparison, targetChecks = comparison.TargetChecks, targetSignature = comparison.TargetSignature,
                                 rejectionThreshold = new { limit = request.RejectThreshold.Value, detectedDistinct = rejected, sourceRejected = sourceRejects, targetConflicts = comparison.Conflicting, exceeded },
                                 findings = ClassifyFindings(comparison, result.RootElement, exceeded),
-                                limitations = new[] { "integer_and_decimal_conversion_feasibility_only", "date_iso_boolean_literals_only", "text_nul_and_varchar_length_only", "single_primary_key_integer_or_c_text_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
+                                limitations = new[] { "integer_and_decimal_conversion_feasibility_only", "date_iso_boolean_literals_only", "text_nul_and_varchar_length_only", "primary_key_integer_or_c_text_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
                             };
                             var reportsRoot = Path.Combine(root, "reports");
                             var staging = Path.Combine(reportsRoot, reportId.ToString("N") + ".pending");
@@ -476,15 +479,21 @@ public static class LocalCsvImport
 
     private static bool IsSupportedValueType(string type) => type is "integer" or "bigint" or "date" or "boolean" || IsTextValueType(type) || IsNumericValueType(type);
 
-    private static async Task<TargetComparison> CompareTarget(string connectionString, string schema, string table, string key, List<ValueMapping> mappings, JsonElement result, bool captureSignature, CancellationToken token)
+    private static async Task<TargetComparison> CompareTarget(string connectionString, string schema, string table, string[] keys, List<ValueMapping> mappings, JsonElement result, bool captureSignature, CancellationToken token)
     {
         var candidates = result.GetProperty("candidates").EnumerateArray().Select(e => e.Clone()).ToArray();
-        var keyPosition = mappings.FindIndex(mapping => mapping.Name == key);
-        var textKey = IsTextValueType(mappings[keyPosition].Type);
+        var keyPositions = keys.Select(key => mappings.FindIndex(mapping => mapping.Name == key)).ToArray();
+        if (keyPositions.Any(position => position < 0)) throw new InvalidOperationException("Primary key mapping missing");
+        var textKeys = keyPositions.Select(position => IsTextValueType(mappings[position].Type)).ToArray();
+        JsonElement Part(JsonElement row, int index) => keys.Length == 1 ? row.GetProperty("key") : row.GetProperty("key")[index];
+        string SourceKey(JsonElement row) => JsonSerializer.Serialize(keys.Select((_, index) => textKeys[index] ? (object)Part(row, index).GetString()! : Part(row, index).GetInt64()).ToArray(), JsonOptions);
         var quote = new NpgsqlCommandBuilder();
         // Text preserves PostgreSQL special values such as date infinity and numeric NaN.
-        var fields = string.Join(", ", mappings.Select(mapping => quote.QuoteIdentifier(mapping.Name) + (mapping.Type == "date" || IsNumericValueType(mapping.Type) ? "::text" : "")));
-        var sql = $"SELECT {fields} FROM {quote.QuoteIdentifier(schema)}.{quote.QuoteIdentifier(table)} WHERE {quote.QuoteIdentifier(key)} = ANY (@keys)";
+        var fields = string.Join(", ", mappings.Select(mapping => "t." + quote.QuoteIdentifier(mapping.Name) + (mapping.Type == "date" || IsNumericValueType(mapping.Type) ? "::text" : "")));
+        var parameters = string.Join(", ", keys.Select((_, index) => $"@key{index}"));
+        var aliases = string.Join(", ", keys.Select((_, index) => $"k{index}"));
+        var predicates = string.Join(" AND ", keys.Select((key, index) => $"t.{quote.QuoteIdentifier(key)} = incoming.k{index}"));
+        var sql = $"SELECT {fields} FROM {quote.QuoteIdentifier(schema)}.{quote.QuoteIdentifier(table)} AS t JOIN unnest({parameters}) AS incoming({aliases}) ON {predicates}";
         var absent = 0; var conforming = 0; var conflicting = 0;
         var examples = new List<object>();
         await using var connection = new NpgsqlConnection(connectionString);
@@ -497,18 +506,22 @@ public static class LocalCsvImport
         await using (var dateStyle = new NpgsqlCommand("SET LOCAL DateStyle TO 'ISO, YMD'", connection, transaction)) await dateStyle.ExecuteNonQueryAsync(token);
         foreach (var batch in candidates.Chunk(500))
         {
-            var found = new Dictionary<object, object?[]>();
+            var found = new Dictionary<string, object?[]>(StringComparer.Ordinal);
             await using (var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = 30 })
             {
-                command.Parameters.AddWithValue("keys", textKey
-                    ? (object)batch.Select(row => row.GetProperty("key").GetString()!).ToArray()
-                    : batch.Select(row => row.GetProperty("key").GetInt64()).ToArray());
+                for (var index = 0; index < keys.Length; index++)
+                {
+                    var component = index;
+                    command.Parameters.AddWithValue($"key{index}", textKeys[index]
+                        ? (object)batch.Select(row => Part(row, component).GetString()!).ToArray()
+                        : batch.Select(row => Part(row, component).GetInt64()).ToArray());
+                }
                 await using var reader = await command.ExecuteReaderAsync(token);
                 while (await reader.ReadAsync(token))
                 {
                     var values = new object?[mappings.Count];
                     for (var index = 0; index < values.Length; index++) values[index] = reader.IsDBNull(index) ? null : reader.GetValue(index);
-                    var targetKey = textKey ? values[keyPosition]! : (object)Convert.ToInt64(values[keyPosition]);
+                    var targetKey = JsonSerializer.Serialize(keyPositions.Select((position, index) => textKeys[index] ? values[position]! : (object)Convert.ToInt64(values[position])).ToArray(), JsonOptions);
                     found.Add(targetKey, values);
                 }
             }
@@ -516,7 +529,7 @@ public static class LocalCsvImport
             {
                 var number = row.GetProperty("logicalNumber").GetInt32();
                 string status;
-                var sourceKey = textKey ? (object)row.GetProperty("key").GetString()! : row.GetProperty("key").GetInt64();
+                var sourceKey = SourceKey(row);
                 if (!found.TryGetValue(sourceKey, out var actual)) { absent++; status = "absent"; }
                 else
                 {

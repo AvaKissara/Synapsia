@@ -20,6 +20,28 @@ API = ROOT / "apps" / "api" / "Synapsia.Api" / "Synapsia.Api.csproj"
 
 
 class CsvInspectionTests(unittest.TestCase):
+    def test_composite_primary_key_groups_full_tuples_and_partial_failures(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = 'region;code;amount\nFR;001;10\nFR;+1;bad\nFR;2;30\né;2;40\ne\u0301;2;50\n;3;60\nFR;x;70\nFR;02;80\nUS;2;90\n'.encode('utf-8')
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ';', 'headers': ['region', 'code', 'amount'],
+                      'columns': [{'index': 0, 'name': 'region', 'type': 'text'}, {'index': 1, 'name': 'code', 'type': 'integer'}, {'index': 2, 'name': 'amount', 'type': 'integer'}],
+                      'keyStatus': 'checked', 'keyIndices': [1, 0], 'compareTarget': True}
+            result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+            actual = json.loads(result.stdout)
+            self.assertEqual(actual['keyCheck']['type'], 'composite')
+            self.assertEqual(actual['keyCheck']['types'], ['integer', 'text'])
+            self.assertEqual(actual['keyCheck']['invalidKeyRows'], 2)
+            self.assertEqual(actual['keyCheck']['duplicateGroups'], 2)
+            self.assertEqual(actual['keyCheck']['duplicateRows'], 4)
+            self.assertEqual(actual['keyCheck']['sourceRejectedRows'], 6)
+            self.assertEqual(actual['keyCheck']['groups'][0]['logicalNumbers'], [1, 2])
+            self.assertEqual(actual['keyCheck']['groups'][1]['logicalNumbers'], [3, 8])
+            self.assertEqual([item['key'] for item in actual['candidates']], [[2, 'é'], [2, 'e\u0301'], [2, 'US']])
+            self.assertEqual(actual['invalidRows'], 3)
+
     def test_text_primary_key_exact_unicode_empty_and_duplicates(self):
         script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
         with tempfile.TemporaryDirectory() as temp:

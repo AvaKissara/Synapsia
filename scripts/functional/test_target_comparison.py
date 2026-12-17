@@ -67,6 +67,11 @@ def main():
             GRANT SELECT, INSERT ON public.varchar_key_fixture TO compare_reader;
             CREATE TABLE public.text_key_unsupported (code text COLLATE "POSIX" PRIMARY KEY, label text NOT NULL);
             GRANT SELECT, INSERT ON public.text_key_unsupported TO compare_reader;
+            CREATE TABLE public.composite_fixture (region text COLLATE "C" NOT NULL, code integer NOT NULL, label text NOT NULL, PRIMARY KEY (code, region));
+            INSERT INTO public.composite_fixture VALUES ('FR', 1, 'A'), ('FR', 2, 'ancien'), ('é', 2, 'NFC'), ('é', 2, 'NFD');
+            GRANT SELECT, INSERT ON public.composite_fixture TO compare_reader;
+            CREATE TABLE public.composite_unsupported (region text COLLATE "POSIX" NOT NULL, code integer NOT NULL, label text NOT NULL, PRIMARY KEY (code, region));
+            GRANT SELECT, INSERT ON public.composite_unsupported TO compare_reader;
             CREATE TABLE public.check_fixture (
                 id bigint PRIMARY KEY, name text NOT NULL, required text NOT NULL,
                 defaulted text DEFAULT 'synthetic', generated text GENERATED ALWAYS AS (name || '!') STORED,
@@ -410,6 +415,38 @@ def main():
             if key_status != 422 or key_response.get('error') != 'unsupported_text_collation':
                 raise RuntimeError('Collation textuelle non compatible acceptée')
             print('OK Collation de clé non prise en charge refusée')
+            composite_csv = 'region;code;label\nFR;001;A\nFR;2;B\nUS;1;C\ndup;3;D\ndup;03;\x00\n;4;Vide\nFR;x;Invalide\né;2;NFC\ne\u0301;2;NFD\n'.encode('utf-8')
+            composite_body = (f'--{boundary}\r\nContent-Disposition: form-data; name="delimiter"\r\n\r\n;\r\n'
+                              f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="composite.csv"\r\n'
+                              'Content-Type: text/csv\r\n\r\n').encode() + composite_csv + f'\r\n--{boundary}--\r\n'.encode()
+            composite_status, composite_source = request(base, 'POST', '/api/local/sources', composite_body, {'Content-Type': 'multipart/form-data; boundary=' + boundary})
+            if composite_status != 201:
+                raise RuntimeError(f'Import clé composite refusé : HTTP {composite_status}, {composite_source}')
+            composite_request = {'sourceId': composite_source['id'], 'schema': 'public', 'table': 'composite_fixture',
+                                 'columns': ['region', 'code', 'label'], 'createReport': True, 'rejectThreshold': 5}
+            composite_status, composite_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(composite_request).encode(), {'Content-Type': 'application/json'})
+            if composite_status != 200:
+                raise RuntimeError(f'Contrôle clé composite refusé : HTTP {composite_status}, {composite_response}')
+            composite_report = composite_response['report']; composite_comparison = composite_report['comparison']
+            if (composite_report['target']['primaryKeys'] != ['code', 'region'] or composite_report['key']['type'] != 'composite'
+                    or composite_report['key']['types'] != ['integer', 'text'] or composite_report['key']['duplicateGroups'] != 1
+                    or composite_report['key']['duplicateRows'] != 2 or composite_report['key']['invalidKeyRows'] != 2
+                    or composite_report['key']['sourceRejectedRows'] != 4 or composite_report['values']['invalidRows'] != 3
+                    or composite_comparison['examined'] != 5 or composite_comparison['conforming'] != 3
+                    or composite_comparison['conflicting'] != 1 or composite_comparison['absent'] != 1
+                    or composite_report['rejectionThreshold']['detectedDistinct'] != 5 or composite_report['rejectionThreshold']['exceeded']):
+                raise RuntimeError('Résultats de clé composite incorrects')
+            print('OK Clé composite : ordre, doublons et rejets distincts contrôlés')
+            print('OK Clé composite : Unicode exact et comparaison typée contrôlés')
+            missing_component = dict(composite_request, columns=['region', '', 'label'])
+            composite_status, composite_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(missing_component).encode(), {'Content-Type': 'application/json'})
+            if composite_status != 422 or composite_response.get('error') != 'primary_key_unmapped':
+                raise RuntimeError('Clé composite incomplète acceptée')
+            composite_request['table'] = 'composite_unsupported'
+            composite_status, composite_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(composite_request).encode(), {'Content-Type': 'application/json'})
+            if composite_status != 422 or composite_response.get('error') != 'unsupported_text_collation':
+                raise RuntimeError('Collation composite non compatible acceptée')
+            print('OK Composante manquante et collation composite incompatible refusées')
             final = command('docker', 'exec', container, 'psql', '-X', '-A', '-t', '-U', 'postgres', '-c',
                             "SELECT string_agg(id::text || ':' || name, ',' ORDER BY id) FROM public.compare_fixture")
             if final != '1:Alice,2:Autre':
