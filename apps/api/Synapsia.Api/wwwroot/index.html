@@ -89,6 +89,7 @@
         <p id="revision-status" class="status" role="status" aria-live="polite"></p>
         <button id="check-mapping" type="button">Vérifier le mapping</button>
         <button id="check-values" type="button">Vérifier les valeurs et la clé</button>
+        <button id="preview-values" type="button">Aperçu des transformations</button>
         <button id="compare-target" type="button">Comparer à la cible</button>
         <button id="create-report" type="button">Générer le rapport de simulation partielle</button>
         <p id="mapping-status" class="status" role="status" aria-live="polite"></p>
@@ -289,7 +290,7 @@
       finally { button.disabled = false; }
     });
     async function checkValues(event) {
-      const createReport = event.currentTarget.id === 'create-report', compareTarget = event.currentTarget.id === 'compare-target' || createReport;
+      const createReport = event.currentTarget.id === 'create-report', compareTarget = event.currentTarget.id === 'compare-target' || createReport, preview = event.currentTarget.id === 'preview-values';
       if (createReport) clearReport();
       const result = document.getElementById('value-check-result'); result.replaceChildren();
       if (!activeSource || tableSelect.value === '') { result.textContent = 'Chargez et sélectionnez une table avant la vérification.'; return; }
@@ -302,11 +303,18 @@
       if (createReport && (!Number.isInteger(rejectThreshold) || rejectThreshold < 0 || rejectThreshold > activeSource.inspection.recordCount)) { result.textContent = 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.'; return; }
       const snapshot = JSON.stringify([tableText, columns, rejectThreshold, conversions, transforms]); result.textContent = compareTarget ? 'Comparaison en lecture avec la cible…' : 'Vérification de toutes les lignes…';
       try {
-        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId, schema: table.schema, table: table.name, columns, compareTarget, createReport, rejectThreshold, revisionId, conversions, transforms }) });
+        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId, schema: table.schema, table: table.name, columns, compareTarget, createReport, rejectThreshold, revisionId, conversions, transforms, preview }) });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error === 'mapping_type_unavailable' ? 'Ce contrôle accepte text, varchar(n), integer, bigint, date, boolean et numeric(p,s) dans les limites prises en charge.' : data.error === 'mapping_conversion_mismatch' ? 'Choisissez une conversion explicite compatible avec chaque colonne date, boolean ou numeric ; laissez « Aucune » pour les autres types.' : data.error === 'source_integrity_failed' ? 'La source a été modifiée : importez une nouvelle version.' : data.error === 'revision_mismatch' ? 'La révision ne correspond plus à la source, à la cible ou à la configuration. Créez une nouvelle révision.' : data.error === 'revision_not_found' ? 'La révision enregistrée est introuvable.' : data.error === 'invalid_mapping' ? 'Vérifiez les colonnes mappées, leurs conversions et leurs doublons.' : data.error === 'invalid_reject_threshold' ? 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.' : data.error === 'primary_key_unmapped' ? 'Toutes les colonnes de la clé primaire doivent être mappées avant comparaison.' : data.error === 'unsupported_text_collation' ? 'Chaque composante textuelle exige la collation PostgreSQL C déterministe sur la colonne et son index, ainsi qu’une base UTF-8.' : data.error === 'unsupported_primary_key' ? 'La comparaison nécessite une clé primaire entière ou textuelle prise en charge et non différée.' : 'La vérification est indisponible.');
         if (!activeSource || activeSource.id !== sourceId || (createReport && (!activeRevision || activeRevision.id !== revisionId)) || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), createReport ? document.getElementById('reject-threshold').valueAsNumber : null, currentConversions(), currentTransforms()]) !== snapshot) { result.textContent = 'La révision, le mapping ou le seuil a changé ; relancez la vérification.'; return; }
         result.replaceChildren();
+        if (preview) {
+          const note = document.createElement('p'); note.className = 'hint'; note.textContent = 'Aperçu des 10 premières lignes au maximum, sans écriture. Les doublons et les contraintes de la cible ne sont pas représentés ; lancez les contrôles complets.'; result.append(note);
+          const wrap = document.createElement('div'); wrap.className = 'table-wrap'; const grid = document.createElement('table');
+          const head = document.createElement('tr'); for (const title of ['Ligne', 'Colonne source → cible', 'Avant', 'Après conversion', 'Erreurs']) { const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = title; head.append(cell); } grid.append(head);
+          for (const row of data.preview) for (const field of row.fields) { const tr = document.createElement('tr'); for (const text of [row.logicalNumber, `${field.source} → ${field.target}`, field.before, field.after === null ? '—' : field.after, field.errors.map(valueReason).join(', ')]) { const cell = document.createElement('td'); cell.textContent = String(text); tr.append(cell); } grid.append(tr); }
+          wrap.append(grid); result.append(wrap); return;
+        }
         if (createReport) { showReport(data.report); history.replaceState(null, '', '#rapport-' + data.report.id); loadReports(); result.textContent = 'Rapport partiel enregistré et affiché ci-dessous.'; return; }
         if (compareTarget) {
           const c = data.comparison, summary = document.createElement('p'); summary.textContent = `${c.examined} ligne(s) comparée(s) : ${c.absent} absente(s), ${c.conforming} conforme(s), ${c.conflicting} divergente(s). ${c.excluded} ligne(s) exclue(s) pour valeur invalide ou clé dupliquée.`; result.append(summary);
@@ -327,6 +335,7 @@
       } catch (error) { result.textContent = error.message; }
     }
     document.getElementById('check-values').addEventListener('click', checkValues);
+    document.getElementById('preview-values').addEventListener('click', checkValues);
     document.getElementById('compare-target').addEventListener('click', checkValues);
     document.getElementById('create-report').addEventListener('click', checkValues);
     document.getElementById('check-mapping').addEventListener('click', async () => {

@@ -13,7 +13,7 @@ public static class LocalCsvImport
     private const long MaxFileBytes = 52_428_800;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private sealed record SourceInfo(Guid Id, string Sha256, long SizeBytes, string Delimiter, JsonElement Inspection);
-    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns, bool CompareTarget = false, bool CreateReport = false, int? RejectThreshold = null, Guid? RevisionId = null, string[]? Conversions = null, string[]? Transforms = null);
+    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns, bool CompareTarget = false, bool CreateReport = false, int? RejectThreshold = null, Guid? RevisionId = null, string[]? Conversions = null, string[]? Transforms = null, bool Preview = false);
     private sealed record ValueMapping(int Index, string Name, string Type, string Conversion, string Transform);
     private sealed record TargetChecks(bool CanSelect, bool CanInsert, bool RowSecurityEnabled, bool RowSecurityActive,
         bool HasCheckConstraints, bool HasForeignKeys, bool HasAdditionalUniqueConstraints, bool HasUserTriggers, bool HasRewriteRules, bool IsPartition,
@@ -257,6 +257,7 @@ public static class LocalCsvImport
             catch (JsonException) { return Results.BadRequest(new { error = "invalid_mapping" }); }
             if (request is null || request.SourceId == Guid.Empty || string.IsNullOrEmpty(request.Schema) || string.IsNullOrEmpty(request.Table) || request.Columns is null || request.Columns.Length > 50 || request.Columns.Any(c => c is null || c.Length > 255))
                 return Results.BadRequest(new { error = "invalid_mapping" });
+            if (request.Preview && (request.CompareTarget || request.CreateReport)) return Results.BadRequest(new { error = "invalid_mapping" });
             var selected = request.Columns.Where(c => c.Length > 0).ToArray();
             if (selected.Length == 0 || selected.Distinct(StringComparer.Ordinal).Count() != selected.Length)
                 return Results.BadRequest(new { error = "invalid_mapping" });
@@ -349,7 +350,7 @@ public static class LocalCsvImport
                 {
                     var output = process.StandardOutput.ReadToEndAsync(http.RequestAborted);
                     var stderr = process.StandardError.ReadToEndAsync(http.RequestAborted);
-                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings, keyStatus, keyIndices, compareTarget }, JsonOptions, http.RequestAborted);
+                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings, keyStatus, keyIndices, compareTarget, preview = request.Preview }, JsonOptions, http.RequestAborted);
                     process.StandardInput.Close();
                     await process.WaitForExitAsync(http.RequestAborted);
                     var text = await output; await stderr;

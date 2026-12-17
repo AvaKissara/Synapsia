@@ -465,6 +465,21 @@ def main():
             trim_status, trim_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(trim_check).encode(), {'Content-Type': 'application/json'})
             if trim_status != 200 or trim_response['invalidRows'] != 5:
                 raise RuntimeError('Des espaces ont été retirés implicitement')
+            if 'preview' in trim_response:
+                raise RuntimeError('Aperçu de valeurs divulgué sans demande')
+            preview_request = {**trim_check, 'transforms': ['trim', 'trim'], 'preview': True}
+            preview_status, preview_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(preview_request).encode(), {'Content-Type': 'application/json'})
+            if (preview_status != 200 or preview_response['preview'][0]['fields'][0]['before'] != ' 1 '
+                    or preview_response['preview'][0]['fields'][0]['after'] != '1'
+                    or preview_response['preview'][0]['fields'][1]['after'] != 'Alice'
+                    or preview_response['preview'][5]['fields'][0]['errors'] != ['integer_format']
+                    or preview_response['preview'][5]['fields'][0]['after'] is not None):
+                raise RuntimeError('Aperçu des transformations incorrect')
+            preview_request['createReport'] = True
+            preview_status, _ = request(base, 'POST', '/api/local/target/check-values', json.dumps(preview_request).encode(), {'Content-Type': 'application/json'})
+            if preview_status != 400:
+                raise RuntimeError('Aperçu de valeurs accepté dans un rapport')
+            print('OK Aperçu explicite avant et après transformation, avec erreurs et sans rapport')
             trim_revision_data = {'sourceId': trim_source['id'], 'sourceSha256': trim_source['sha256'], 'schema': 'public', 'table': 'compare_fixture',
                                   'columns': ['id', 'name'], 'rejectThreshold': 4, 'transforms': ['trim', 'trim']}
             trim_status, trim_revision = request(base, 'POST', '/api/local/revisions', json.dumps(trim_revision_data).encode(), {'Content-Type': 'application/json'})

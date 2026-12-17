@@ -39,6 +39,13 @@ class CsvInspectionTests(unittest.TestCase):
             self.assertEqual(actual['keyCheck']['sourceRejectedRows'], 3)
             self.assertEqual(actual['invalidRows'], 2)
             self.assertEqual([item['key'] for item in actual['candidates']], [['é', 3], ['e\u0301', 3], ['X Y', 4]])
+            self.assertNotIn('preview', actual)
+            config.update({'preview': True, 'compareTarget': False})
+            result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+            sample = json.loads(result.stdout)['preview']
+            self.assertEqual((sample[0]['fields'][1]['before'], sample[0]['fields'][1]['after']), (' 01 ', '1'))
+            self.assertEqual((sample[1]['fields'][2]['after'], sample[1]['fields'][2]['errors']), (None, ['date_invalid']))
+            self.assertEqual(sample[2]['fields'][0]['errors'], ['empty_key'])
             self.assertEqual(path.read_bytes(), data)
             config['columns'][0]['transform'] = 'unknown'
             result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)

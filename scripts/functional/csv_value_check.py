@@ -36,6 +36,7 @@ def check(path, config):
     keys = {}
     invalid_keys = 0
     candidates = []
+    preview = []
     for row in reader:
         count += 1
         if count > MAX_RECORDS or len(row) != len(headers):
@@ -129,6 +130,16 @@ def check(path, config):
                 errors.append({'logicalNumber': count, 'reasons': reasons})
         elif config.get('compareTarget') and key_status == 'checked':
             candidates.append({'logicalNumber': count, 'key': key_value, 'values': converted})
+        if config.get('preview') and len(preview) < 10:
+            fields = []
+            for position, column in enumerate(config['columns']):
+                value = converted[position]
+                field_errors = [item['reason'] for item in reasons if item['target'] == column['name']]
+                after = None if field_errors or value is None else str(value).lower() if isinstance(value, bool) else str(value)
+                fields.append({'source': headers[column['index']], 'target': column['name'],
+                               'before': row[column['index']], 'after': after,
+                               'errors': field_errors})
+            preview.append({'logicalNumber': count, 'fields': fields})
     key_check = {'status': key_status}
     if key_status == 'checked':
         key_types = [next(column['type'] for column in config['columns'] if column['index'] == index) for index in key_indices]
@@ -141,6 +152,8 @@ def check(path, config):
                           'sourceRejectedRows': len(invalid_numbers | duplicate_numbers),
                           'groups': [{'logicalNumbers': numbers[:50], 'count': len(numbers)} for numbers in duplicates[:50]]})
     result = {'ok': True, 'recordCount': count, 'invalidRows': invalid_rows, 'errors': errors, 'keyCheck': key_check}
+    if config.get('preview'):
+        result['preview'] = preview
     if config.get('compareTarget') and key_status == 'checked':
         result['candidates'] = [item for item in candidates if item['key'] is not None and len(keys[item['key']]) == 1]
     return result
