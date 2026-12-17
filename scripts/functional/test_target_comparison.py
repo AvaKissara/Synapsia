@@ -59,6 +59,14 @@ def main():
             CREATE TABLE public.numeric_fixture (id bigint PRIMARY KEY, amount numeric(5,2) NOT NULL);
             INSERT INTO public.numeric_fixture VALUES (1, 12.30), (2, 9.99), (8, 'NaN');
             GRANT SELECT, INSERT ON public.numeric_fixture TO compare_reader;
+            CREATE TABLE public.text_key_fixture (code text COLLATE "C" PRIMARY KEY, label text NOT NULL);
+            INSERT INTO public.text_key_fixture VALUES ('é', 'NFC'), ('é', 'NFD'), ('other', 'ancien');
+            GRANT SELECT, INSERT ON public.text_key_fixture TO compare_reader;
+            CREATE TABLE public.varchar_key_fixture (code varchar(4) COLLATE "C" PRIMARY KEY, label text NOT NULL);
+            INSERT INTO public.varchar_key_fixture VALUES ('é', 'NFC'), ('é', 'NFD');
+            GRANT SELECT, INSERT ON public.varchar_key_fixture TO compare_reader;
+            CREATE TABLE public.text_key_unsupported (code text COLLATE "POSIX" PRIMARY KEY, label text NOT NULL);
+            GRANT SELECT, INSERT ON public.text_key_unsupported TO compare_reader;
             CREATE TABLE public.check_fixture (
                 id bigint PRIMARY KEY, name text NOT NULL, required text NOT NULL,
                 defaulted text DEFAULT 'synthetic', generated text GENERATED ALWAYS AS (name || '!') STORED,
@@ -369,6 +377,39 @@ def main():
                 raise RuntimeError('Séparateur décimal absent non refusé')
             print('OK Décimaux exacts : précision, échelle, formats et séparateur contrôlés')
             print('OK Comparaison décimale, NaN cible et révision du séparateur contrôlés')
+            key_csv = 'code;label\né;NFC\ne\u0301;NFD\nnew;Nouveau\nother;modifié\ndup;A\ndup;B\n;Vide\n'.encode('utf-8')
+            key_body = (f'--{boundary}\r\nContent-Disposition: form-data; name="delimiter"\r\n\r\n;\r\n'
+                        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="key.csv"\r\n'
+                        'Content-Type: text/csv\r\n\r\n').encode() + key_csv + f'\r\n--{boundary}--\r\n'.encode()
+            key_status, key_source = request(base, 'POST', '/api/local/sources', key_body, {'Content-Type': 'multipart/form-data; boundary=' + boundary})
+            if key_status != 201:
+                raise RuntimeError(f'Import clé textuelle refusé : HTTP {key_status}, {key_source}')
+            key_request = {'sourceId': key_source['id'], 'schema': 'public', 'table': 'text_key_fixture', 'columns': ['code', 'label'], 'createReport': True, 'rejectThreshold': 4}
+            key_status, key_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(key_request).encode(), {'Content-Type': 'application/json'})
+            if key_status != 200:
+                raise RuntimeError(f'Contrôle clé textuelle refusé : HTTP {key_status}, {key_response}')
+            key_report = key_response['report']; key_comparison = key_report['comparison']
+            if (key_report['key']['type'] != 'text' or key_report['key']['duplicateGroups'] != 1 or key_report['key']['duplicateRows'] != 2
+                    or key_report['key']['invalidKeyRows'] != 1 or key_report['key']['sourceRejectedRows'] != 3
+                    or key_comparison['examined'] != 4 or key_comparison['conforming'] != 2 or key_comparison['absent'] != 1 or key_comparison['conflicting'] != 1
+                    or key_report['rejectionThreshold']['detectedDistinct'] != 4 or key_report['rejectionThreshold']['exceeded']):
+                raise RuntimeError('Résultats de clé textuelle incorrects')
+            print('OK Clés texte : Unicode exact, doublons et clé vide contrôlés')
+            key_request['table'] = 'varchar_key_fixture'
+            key_status, key_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(key_request).encode(), {'Content-Type': 'application/json'})
+            if key_status != 200:
+                raise RuntimeError(f'Contrôle clé varchar refusé : HTTP {key_status}, {key_response}')
+            varchar_key = key_response['report']
+            if (varchar_key['key']['type'] != 'character varying(4)' or varchar_key['key']['invalidKeyRows'] != 2
+                    or varchar_key['comparison']['examined'] != 3 or varchar_key['comparison']['conforming'] != 2 or varchar_key['comparison']['absent'] != 1
+                    or varchar_key['rejectionThreshold']['detectedDistinct'] != 4):
+                raise RuntimeError('Résultats de clé varchar incorrects')
+            print('OK Clé varchar : longueur et comparaison sous collation C contrôlées')
+            key_request['table'] = 'text_key_unsupported'
+            key_status, key_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(key_request).encode(), {'Content-Type': 'application/json'})
+            if key_status != 422 or key_response.get('error') != 'unsupported_text_collation':
+                raise RuntimeError('Collation textuelle non compatible acceptée')
+            print('OK Collation de clé non prise en charge refusée')
             final = command('docker', 'exec', container, 'psql', '-X', '-A', '-t', '-U', 'postgres', '-c',
                             "SELECT string_agg(id::text || ':' || name, ',' ORDER BY id) FROM public.compare_fixture")
             if final != '1:Alice,2:Autre':

@@ -20,6 +20,41 @@ API = ROOT / "apps" / "api" / "Synapsia.Api" / "Synapsia.Api.csproj"
 
 
 class CsvInspectionTests(unittest.TestCase):
+    def test_text_primary_key_exact_unicode_empty_and_duplicates(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = 'id;amount\né;1\ne\u0301;2\né;bad\nABC;4\n;5\nab\x00;6\nABC;7\n abc ;8\n'.encode('utf-8')
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ';', 'headers': ['id', 'amount'],
+                      'columns': [{'index': 0, 'name': 'id', 'type': 'text'}, {'index': 1, 'name': 'amount', 'type': 'integer'}],
+                      'keyStatus': 'checked', 'keyIndex': 0, 'compareTarget': True}
+            result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+            actual = json.loads(result.stdout)
+            self.assertEqual(actual['keyCheck']['type'], 'text')
+            self.assertEqual(actual['keyCheck']['duplicateGroups'], 2)
+            self.assertEqual(actual['keyCheck']['duplicateRows'], 4)
+            self.assertEqual(actual['keyCheck']['invalidKeyRows'], 2)
+            self.assertEqual(actual['keyCheck']['sourceRejectedRows'], 6)
+            self.assertEqual(actual['keyCheck']['groups'][0]['logicalNumbers'], [1, 3])
+            self.assertEqual(actual['keyCheck']['groups'][1]['logicalNumbers'], [4, 7])
+            self.assertEqual([row['reasons'][0]['reason'] for row in actual['errors']], ['integer_format', 'empty_key', 'text_nul'])
+            self.assertEqual([item['key'] for item in actual['candidates']], ['e\u0301', ' abc '])
+
+    def test_varchar_primary_key_rejects_empty_and_over_length(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = 'id\né\ne\u0301\n🙂\n""\n'.encode('utf-8')
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ',', 'headers': ['id'],
+                      'columns': [{'index': 0, 'name': 'id', 'type': 'character varying(1)'}], 'keyStatus': 'checked', 'keyIndex': 0, 'compareTarget': True}
+            result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+            actual = json.loads(result.stdout)
+            self.assertEqual(actual['keyCheck']['invalidKeyRows'], 2)
+            self.assertEqual([row['reasons'][0]['reason'] for row in actual['errors']], ['text_too_long', 'empty_key'])
+            self.assertEqual([item['key'] for item in actual['candidates']], ['é', '🙂'])
+
     def test_exact_decimal_precision_scale_and_separator(self):
         script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
         with tempfile.TemporaryDirectory() as temp:

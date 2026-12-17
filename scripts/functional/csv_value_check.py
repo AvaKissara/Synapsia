@@ -71,12 +71,21 @@ def check(path, config):
                     converted.append(value == 'true')
                 continue
             if column['type'] == 'text' or column['type'].startswith('character varying('):
+                is_key = key_status == 'checked' and column['index'] == key_index
+                key_valid = True
                 if '\x00' in value:
                     reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': 'text_nul'})
+                    key_valid = False
                 if column['type'].startswith('character varying('):
                     limit = int(column['type'][len('character varying('):-1])
                     if len(value) > limit:
                         reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': 'text_too_long'})
+                        key_valid = False
+                if is_key and value == '':
+                    reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': 'empty_key'})
+                    key_valid = False
+                if is_key and key_valid:
+                    key_value = value
                 converted.append(value)
                 continue
             if column['type'] not in ('integer', 'bigint'):
@@ -114,6 +123,7 @@ def check(path, config):
             candidates.append({'logicalNumber': count, 'key': key_value, 'values': converted})
     key_check = {'status': key_status}
     if key_status == 'checked':
+        key_check['type'] = next(column['type'] for column in config['columns'] if column['index'] == key_index)
         duplicates = [numbers for numbers in keys.values() if len(numbers) > 1]
         duplicate_numbers = {number for group in duplicates for number in group}
         key_check.update({'invalidKeyRows': invalid_keys, 'duplicateGroups': len(duplicates),
