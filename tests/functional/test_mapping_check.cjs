@@ -44,3 +44,11 @@ test('date et booléen exigent une conversion explicite compatible', () => {
   assert.equal(check(typed, columns, ['none', 'none', 'date_yyyy_mm_dd', 'bool_true_false']).problems.length, 0);
   assert.equal(check(typed, columns, ['date_yyyy_mm_dd', 'none', 'date_yyyy_mm_dd', 'bool_true_false']).problems.length, 1);
 });
+
+test('décimal exige un séparateur explicite et des bornes compatibles', () => {
+  const typed = { columns: [...table.columns, { name: 'price', type: 'numeric(5,2)', nullable: false, generated: false, hasDefault: false }] };
+  const columns = ['client_id', 'name', 'price'];
+  assert.equal(check(typed, columns, ['none', 'none', 'none']).problems.length, 1);
+  assert.equal(check(typed, columns, ['none', 'none', 'decimal_dot']).problems.length, 0);
+  assert.equal(check(typed, columns, ['none', 'none', 'decimal_comma']).problems.length, 0);
+});

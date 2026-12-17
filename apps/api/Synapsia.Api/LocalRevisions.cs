@@ -124,7 +124,7 @@ public static class LocalRevisions
         var result = conversions ?? Enumerable.Repeat("none", columns.Length).ToArray();
         if (result.Length != columns.Length) return null;
         for (var index = 0; index < result.Length; index++)
-            if (result[index] is not ("none" or "date_yyyy_mm_dd" or "bool_true_false") || (columns[index].Length == 0 && result[index] != "none")) return null;
+            if (result[index] is not ("none" or "date_yyyy_mm_dd" or "bool_true_false" or "decimal_dot" or "decimal_comma") || (columns[index].Length == 0 && result[index] != "none")) return null;
         return result;
     }
 

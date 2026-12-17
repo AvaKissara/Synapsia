@@ -20,6 +20,56 @@ API = ROOT / "apps" / "api" / "Synapsia.Api" / "Synapsia.Api.csproj"
 
 
 class CsvInspectionTests(unittest.TestCase):
+    def test_exact_decimal_precision_scale_and_separator(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = (b'id;value\n1;0\n2;+12.30\n3;12.300\n4;-999.99\n5;999.99\n'
+                    b'6;1000.00\n7;12.301\n8;1e2\n9; 12.30\n10;12,30\n')
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ';', 'headers': ['id', 'value'],
+                      'columns': [{'index': 0, 'name': 'id', 'type': 'bigint'}, {'index': 1, 'name': 'value', 'type': 'numeric(5,2)', 'conversion': 'decimal_dot'}],
+                      'keyStatus': 'checked', 'keyIndex': 0, 'compareTarget': True}
+            def run():
+                result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+                return json.loads(result.stdout)
+            actual = run()
+            self.assertEqual(actual['invalidRows'], 5)
+            self.assertEqual(actual['keyCheck']['sourceRejectedRows'], 5)
+            self.assertEqual([row['reasons'][0]['reason'] for row in actual['errors']], ['decimal_range', 'decimal_scale', 'decimal_format', 'decimal_format', 'decimal_format'])
+            self.assertEqual(actual['candidates'][2]['values'], [3, '12.30'])
+            self.assertEqual(actual['candidates'][3]['values'], [4, '-999.99'])
+            comma = b'id;value\n1;12,300\n2;12.30\n3;0,001\n'
+            path.write_bytes(comma)
+            config['sha256'] = hashlib.sha256(comma).hexdigest()
+            config['columns'][1]['conversion'] = 'decimal_comma'
+            actual = run()
+            self.assertEqual(actual['candidates'][0]['values'], [1, '12.30'])
+            self.assertEqual([row['reasons'][0]['reason'] for row in actual['errors']], ['decimal_format', 'decimal_scale'])
+
+    def test_decimal_maximum_supported_precision_and_zero_scale(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = b'id;value\n1;999999999999.999999\n2;1000000000000.000000\n3;1.0000000\n4;-0.0000001\n'
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ';', 'headers': ['id', 'value'],
+                      'columns': [{'index': 0, 'name': 'id', 'type': 'bigint'}, {'index': 1, 'name': 'value', 'type': 'numeric(18,6)', 'conversion': 'decimal_dot'}],
+                      'keyStatus': 'checked', 'keyIndex': 0, 'compareTarget': True}
+            def run():
+                result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+                return json.loads(result.stdout)
+            actual = run()
+            self.assertEqual([item['values'][1] for item in actual['candidates']], ['999999999999.999999', '1.000000'])
+            self.assertEqual([row['reasons'][0]['reason'] for row in actual['errors']], ['decimal_range', 'decimal_scale'])
+            zero_scale = b'id;value\n1;999.00\n2;1000\n3;1.1\n'
+            path.write_bytes(zero_scale)
+            config['sha256'] = hashlib.sha256(zero_scale).hexdigest()
+            config['columns'][1]['type'] = 'numeric(3,0)'
+            actual = run()
+            self.assertEqual(actual['candidates'][0]['values'], [1, '999'])
+            self.assertEqual([row['reasons'][0]['reason'] for row in actual['errors']], ['decimal_range', 'decimal_scale'])
+
     def test_explicit_date_and_boolean_formats(self):
         script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
         with tempfile.TemporaryDirectory() as temp:

@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from csv_inspect import MAX_BYTES, MAX_FIELD_BYTES, MAX_RECORDS, check_values, checked_lines
+from spike03_numeric_candidate import ValueRejected, parse_decimal
 
 
 def check(path, config):
@@ -42,6 +43,16 @@ def check(path, config):
         converted = []
         for column in config['columns']:
             value = row[column['index']]
+            if column['type'].startswith('numeric('):
+                precision, scale = (int(part) for part in column['type'][len('numeric('):-1].split(','))
+                separator = '.' if column['conversion'] == 'decimal_dot' else ','
+                try:
+                    converted.append(format(parse_decimal(value, separator, precision, scale), 'f'))
+                except ValueRejected as error:
+                    reason = {'invalid_format': 'decimal_format', 'inexact_scale': 'decimal_scale', 'out_of_range': 'decimal_range'}[error.reason]
+                    reasons.append({'source': headers[column['index']], 'target': column['name'], 'reason': reason})
+                    converted.append(None)
+                continue
             if column['type'] == 'date':
                 try:
                     if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value, flags=re.ASCII):

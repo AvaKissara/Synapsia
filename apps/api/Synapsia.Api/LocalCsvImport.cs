@@ -315,7 +315,8 @@ public static class LocalCsvImport
                     if (!target.TryGetValue(name, out var column) || column.Generated || !IsSupportedValueType(column.Type))
                         return Results.UnprocessableEntity(new { error = "mapping_type_unavailable" });
                     var expectedConversion = column.Type == "date" ? "date_yyyy_mm_dd" : column.Type == "boolean" ? "bool_true_false" : "none";
-                    if (conversions[index] != expectedConversion) return Results.UnprocessableEntity(new { error = "mapping_conversion_mismatch" });
+                    if (IsNumericValueType(column.Type) ? conversions[index] is not ("decimal_dot" or "decimal_comma") : conversions[index] != expectedConversion)
+                        return Results.UnprocessableEntity(new { error = "mapping_conversion_mismatch" });
                     mappings.Add(new ValueMapping(index, name, column.Type, conversions[index]));
                 }
                 var primary = target.Where(pair => pair.Value.SinglePrimaryKey && pair.Value.Type is ("integer" or "bigint")).Select(pair => pair.Key).SingleOrDefault();
@@ -359,7 +360,7 @@ public static class LocalCsvImport
                                 key = result.RootElement.GetProperty("keyCheck").Clone(), comparison, targetChecks = comparison.TargetChecks, targetSignature = comparison.TargetSignature,
                                 rejectionThreshold = new { limit = request.RejectThreshold.Value, detectedDistinct = rejected, sourceRejected = sourceRejects, targetConflicts = comparison.Conflicting, exceeded },
                                 findings = ClassifyFindings(comparison, result.RootElement, exceeded),
-                                limitations = new[] { "integer_conversion_feasibility_only", "date_iso_boolean_literals_only", "text_nul_and_varchar_length_only", "single_integer_primary_key_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
+                                limitations = new[] { "integer_and_decimal_conversion_feasibility_only", "date_iso_boolean_literals_only", "text_nul_and_varchar_length_only", "single_integer_primary_key_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
                             };
                             var reportsRoot = Path.Combine(root, "reports");
                             var staging = Path.Combine(reportsRoot, reportId.ToString("N") + ".pending");
@@ -455,15 +456,22 @@ public static class LocalCsvImport
             && length is > 0 and <= 10_485_760;
     }
 
-    private static bool IsSupportedValueType(string type) => type is "integer" or "bigint" or "date" or "boolean" || IsTextValueType(type);
+    private static bool IsNumericValueType(string type)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(type, @"\Anumeric\(([0-9]+),([0-9]+)\)\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        return match.Success && int.TryParse(match.Groups[1].Value, out var precision) && int.TryParse(match.Groups[2].Value, out var scale)
+            && precision is >= 1 and <= 18 && scale is >= 0 and <= 6 && scale <= precision;
+    }
+
+    private static bool IsSupportedValueType(string type) => type is "integer" or "bigint" or "date" or "boolean" || IsTextValueType(type) || IsNumericValueType(type);
 
     private static async Task<TargetComparison> CompareTarget(string connectionString, string schema, string table, string key, List<ValueMapping> mappings, JsonElement result, bool captureSignature, CancellationToken token)
     {
         var candidates = result.GetProperty("candidates").EnumerateArray().Select(e => e.Clone()).ToArray();
         var keyPosition = mappings.FindIndex(mapping => mapping.Name == key);
         var quote = new NpgsqlCommandBuilder();
-        // Compare dates as ISO text so PostgreSQL +/-infinity cannot be collapsed to .NET boundary dates.
-        var fields = string.Join(", ", mappings.Select(mapping => quote.QuoteIdentifier(mapping.Name) + (mapping.Type == "date" ? "::text" : "")));
+        // Text preserves PostgreSQL special values such as date infinity and numeric NaN.
+        var fields = string.Join(", ", mappings.Select(mapping => quote.QuoteIdentifier(mapping.Name) + (mapping.Type == "date" || IsNumericValueType(mapping.Type) ? "::text" : "")));
         var sql = $"SELECT {fields} FROM {quote.QuoteIdentifier(schema)}.{quote.QuoteIdentifier(table)} WHERE {quote.QuoteIdentifier(key)} = ANY (@keys)";
         var absent = 0; var conforming = 0; var conflicting = 0;
         var examples = new List<object>();
@@ -503,6 +511,8 @@ public static class LocalCsvImport
                         var matches = mappings[index].Type switch {
                             "date" => string.Equals((string)actual[index]!, expected[index].GetString(), StringComparison.Ordinal),
                             "boolean" => (bool)actual[index]! == expected[index].GetBoolean(),
+                            _ when IsNumericValueType(mappings[index].Type) => decimal.TryParse((string)actual[index]!, System.Globalization.NumberStyles.AllowLeadingSign | System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out var actualDecimal)
+                                && decimal.TryParse(expected[index].GetString(), System.Globalization.NumberStyles.AllowLeadingSign | System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out var expectedDecimal) && actualDecimal == expectedDecimal,
                             _ when IsTextValueType(mappings[index].Type) => string.Equals((string)actual[index]!, expected[index].GetString(), StringComparison.Ordinal),
                             _ => Convert.ToInt64(actual[index]) == expected[index].GetInt64()
                         };

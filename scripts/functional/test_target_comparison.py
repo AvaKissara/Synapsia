@@ -56,6 +56,9 @@ def main():
             CREATE TABLE public.typed_fixture (id bigint PRIMARY KEY, day date NOT NULL, active boolean NOT NULL);
             INSERT INTO public.typed_fixture VALUES (1, '2024-02-29', true), (2, '2024-02-29', false), (8, 'infinity', true), (9, '-infinity', false);
             GRANT SELECT, INSERT ON public.typed_fixture TO compare_reader;
+            CREATE TABLE public.numeric_fixture (id bigint PRIMARY KEY, amount numeric(5,2) NOT NULL);
+            INSERT INTO public.numeric_fixture VALUES (1, 12.30), (2, 9.99), (8, 'NaN');
+            GRANT SELECT, INSERT ON public.numeric_fixture TO compare_reader;
             CREATE TABLE public.check_fixture (
                 id bigint PRIMARY KEY, name text NOT NULL, required text NOT NULL,
                 defaulted text DEFAULT 'synthetic', generated text GENERATED ALWAYS AS (name || '!') STORED,
@@ -331,6 +334,41 @@ def main():
             print('OK Dates et booléens contrôlés et comparés selon les conversions explicites')
             print('OK Dates infinies distinctes des bornes civiles')
             print('OK Conversions figées dans la révision ; formats invalides refusés')
+            numeric_csv = b'id;amount\n1;12,300\n2;12,30\n3;999,99\n4;1000,00\n5;12,301\n6;1e2\n7;1.25\n8;0,00\n9;-999,99\n10;+0000,00\n11; 1,00\n'
+            numeric_body = (f'--{boundary}\r\nContent-Disposition: form-data; name="delimiter"\r\n\r\n;\r\n'
+                            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="numeric.csv"\r\n'
+                            'Content-Type: text/csv\r\n\r\n').encode() + numeric_csv + f'\r\n--{boundary}--\r\n'.encode()
+            numeric_status, numeric_source = request(base, 'POST', '/api/local/sources', numeric_body, {'Content-Type': 'multipart/form-data; boundary=' + boundary})
+            if numeric_status != 201:
+                raise RuntimeError(f'Import décimal refusé : HTTP {numeric_status}, {numeric_source}')
+            numeric_revision_request = {'sourceId': numeric_source['id'], 'sourceSha256': numeric_source['sha256'], 'schema': 'public', 'table': 'numeric_fixture',
+                                        'columns': ['id', 'amount'], 'conversions': ['none', 'decimal_comma'], 'rejectThreshold': 7}
+            numeric_status, numeric_revision = request(base, 'POST', '/api/local/revisions', json.dumps(numeric_revision_request).encode(), {'Content-Type': 'application/json'})
+            if numeric_status != 201 or numeric_revision['configuration']['conversions'] != numeric_revision_request['conversions']:
+                raise RuntimeError(f'Révision décimale refusée : HTTP {numeric_status}, {numeric_revision}')
+            numeric_check = {'sourceId': numeric_source['id'], 'schema': 'public', 'table': 'numeric_fixture', 'columns': ['id', 'amount'],
+                             'conversions': ['none', 'decimal_comma'], 'revisionId': numeric_revision['id'], 'createReport': True, 'rejectThreshold': 7}
+            numeric_status, numeric_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(numeric_check).encode(), {'Content-Type': 'application/json'})
+            if numeric_status != 200:
+                raise RuntimeError(f'Rapport décimal refusé : HTTP {numeric_status}, {numeric_response}')
+            numeric_report = numeric_response['report']
+            numeric_comparison = numeric_report['comparison']
+            if (numeric_report['values']['invalidRows'] != 5 or numeric_comparison['examined'] != 6 or numeric_comparison['excluded'] != 5
+                    or numeric_comparison['conforming'] != 1 or numeric_comparison['conflicting'] != 2 or numeric_comparison['absent'] != 3
+                    or numeric_report['rejectionThreshold']['detectedDistinct'] != 7 or numeric_report['rejectionThreshold']['exceeded']
+                    or [row['reasons'][0]['reason'] for row in numeric_report['values']['errors']] != ['decimal_range', 'decimal_scale', 'decimal_format', 'decimal_format', 'decimal_format']):
+                raise RuntimeError('Résultats décimaux incorrects')
+            numeric_check['conversions'] = ['none', 'decimal_dot']
+            numeric_status, numeric_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(numeric_check).encode(), {'Content-Type': 'application/json'})
+            if numeric_status != 409 or numeric_response.get('error') != 'revision_mismatch':
+                raise RuntimeError('Changement de séparateur de la révision non refusé')
+            numeric_check.pop('revisionId')
+            numeric_check['conversions'] = ['none', 'none']
+            numeric_status, numeric_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(numeric_check).encode(), {'Content-Type': 'application/json'})
+            if numeric_status != 422 or numeric_response.get('error') != 'mapping_conversion_mismatch':
+                raise RuntimeError('Séparateur décimal absent non refusé')
+            print('OK Décimaux exacts : précision, échelle, formats et séparateur contrôlés')
+            print('OK Comparaison décimale, NaN cible et révision du séparateur contrôlés')
             final = command('docker', 'exec', container, 'psql', '-X', '-A', '-t', '-U', 'postgres', '-c',
                             "SELECT string_agg(id::text || ':' || name, ',' ORDER BY id) FROM public.compare_fixture")
             if final != '1:Alice,2:Autre':
