@@ -103,7 +103,7 @@
       <h2 id="report-title">Rapport de simulation partielle</h2>
       <p class="hint">Rapport historique conservé localement, sans écriture métier ni approbation. La cible peut avoir changé depuis sa génération.</p>
       <div id="report-content"></div>
-      <button id="check-target-signature" type="button">Vérifier la source et la cible</button>
+      <button id="check-target-signature" type="button">Vérifier la source, la cible et le moteur</button>
       <p id="target-signature-status" class="status" role="status" aria-live="polite"></p>
       <button id="download-report" type="button">Télécharger le rapport JSON</button>
     </section>
@@ -162,7 +162,7 @@
     document.getElementById('check-target-signature').addEventListener('click', async event => {
       if (!currentReport) return;
       const reportId = currentReport.id, button = event.currentTarget, message = document.getElementById('target-signature-status');
-      button.disabled = true; message.className = 'status'; message.textContent = 'Vérification de la source et de la cible…';
+      button.disabled = true; message.className = 'status'; message.textContent = 'Vérification de la source, de la cible et du moteur…';
       try {
         const response = await fetch('/api/local/reports/' + reportId + '/check-preconditions', { method: 'POST' });
         const data = await response.json();
@@ -170,8 +170,10 @@
         if (!response.ok) throw new Error('Le rapport ne peut pas être vérifié.');
         const sourceMessages = { intact: 'Source : empreinte vérifiée.', changed: 'Source : contenu ou métadonnées différents.', missing: 'Source : fichier ou métadonnées introuvables.', unavailable: 'Source : lecture impossible.' };
         const targetMessages = { unchanged: 'Cible : aucun changement détecté dans le périmètre de l’empreinte partielle.', changed: 'Cible : changement détecté dans le périmètre contrôlé.', target_unavailable: 'Cible : table introuvable ou inaccessible.', not_available: 'Cible : ce rapport ancien ne contient pas d’empreinte.', unsupported_version: 'Cible : version de l’empreinte non prise en charge.', not_configured: 'Cible : connexion non configurée.', connection_unavailable: 'Cible : connexion ou vérification indisponible.' };
+        const engineMessages = { unchanged: 'Moteur : fichiers identiques aux empreintes enregistrées.', changed: 'Moteur : au moins un fichier a changé.', not_available: 'Moteur : empreintes absentes du rapport.', unavailable: 'Moteur : vérification indisponible.' };
+        const runtimeMessages = { unchanged: 'Python et Unicode : versions identiques.', changed: 'Python ou Unicode : version différente.', not_required: 'Python et Unicode : vérification non prévue pour cette configuration.', not_available: 'Python et Unicode : informations absentes.', unavailable: 'Python et Unicode : vérification indisponible.' };
         const conclusions = { no_change_detected: 'Aucun changement détecté sur ces contrôles partiels. Ce résultat n’autorise pas une migration et ne vérifie ni les données cibles actuelles ni tous les droits.', new_report_required: 'Une nouvelle simulation est nécessaire après rétablissement des préconditions ; si la source a changé, importez une nouvelle version.', inconclusive: 'Résultat non établi : rétablissez l’accès puis relancez la vérification.' };
-        message.textContent = `${sourceMessages[data.source] || 'Source : résultat inconnu.'} ${targetMessages[data.target] || 'Cible : résultat inconnu.'} ${conclusions[data.overall] || 'Résultat non établi.'}`;
+        message.textContent = `${sourceMessages[data.source] || 'Source : résultat inconnu.'} ${targetMessages[data.target] || 'Cible : résultat inconnu.'} ${engineMessages[data.engine] || 'Moteur : résultat inconnu.'} ${runtimeMessages[data.runtime] || 'Python et Unicode : résultat inconnu.'} ${conclusions[data.overall] || 'Résultat non établi.'}`;
         if (data.overall !== 'no_change_detected') message.className = 'status error';
       } catch (error) { if (currentReport && currentReport.id === reportId) { message.className = 'status error'; message.textContent = error.message; } }
       finally { button.disabled = false; }

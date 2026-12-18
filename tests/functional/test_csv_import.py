@@ -506,6 +506,7 @@ class LocalImportTests(unittest.TestCase):
         self.assertEqual(status, 200)
         result = json.loads(body)
         self.assertEqual((result['source'], result['target'], result['overall']), ('intact', 'not_available', 'new_report_required'))
+        self.assertEqual((result['engine'], result['runtime']), ('not_available', 'not_available'))
         source_path.write_bytes(b'id\n2\n')
         status, body = self.request('POST', path)
         self.assertEqual(json.loads(body)['source'], 'changed')

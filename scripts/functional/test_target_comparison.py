@@ -186,7 +186,7 @@ def main():
                 signature_status, signature_response = request(base, 'POST', signature_path)
                 if signature_status != 200 or signature_response.get('status') != expected:
                     raise RuntimeError(f'Contrôle d’empreinte inattendu : HTTP {signature_status}, {signature_response}')
-            preconditions_path = '/api/local/reports/' + report['id'] + '/check-preconditions'
+            preconditions_path = '/api/local/reports/' + linked_response['report']['id'] + '/check-preconditions'
             def expect_preconditions(expected_source, expected_target, expected_overall):
                 check_status, check_response = request(base, 'POST', preconditions_path)
                 expected_check = {'source': expected_source, 'target': expected_target, 'overall': expected_overall}
@@ -195,6 +195,12 @@ def main():
             expect_signature('unchanged')
             expect_signature('unchanged')
             expect_preconditions('intact', 'unchanged', 'no_change_detected')
+            check_status, check_response = request(base, 'POST', preconditions_path)
+            if check_status != 200 or check_response['engine'] != 'unchanged' or check_response['runtime'] != 'not_required':
+                raise RuntimeError('Moteur non reconnu sur le rapport lié')
+            old_status, old_check = request(base, 'POST', '/api/local/reports/' + report['id'] + '/check-preconditions')
+            if old_status != 200 or old_check['engine'] != 'not_available' or old_check['overall'] != 'new_report_required':
+                raise RuntimeError('Rapport sans empreinte moteur considéré vérifiable')
             print('OK Empreinte de cible stable sans changement')
             print('OK Source et cible vérifiées ensemble sans changement détecté')
             command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
@@ -579,6 +585,25 @@ def main():
                     or case_report['comparison']['excluded'] != 2 or case_report['configuration']['transforms'] != ['trim_lower', 'none']
                     or case_report['runtime'] != case_revision['runtime'] or case_report['engine'] != case_revision['engine']):
                 raise RuntimeError('Résultat de casse ou doublons transformés incorrect')
+            case_report_path = Path(temp) / 'reports' / case_report['id'].replace('-', '') / 'report.json'
+            case_preconditions = '/api/local/reports/' + case_report['id'] + '/check-preconditions'
+            pre_status, pre_result = request(base, 'POST', case_preconditions)
+            if pre_status != 200 or pre_result['engine'] != 'unchanged' or pre_result['runtime'] != 'unchanged' or pre_result['overall'] != 'no_change_detected':
+                raise RuntimeError('Préconditions moteur du rapport incorrectes')
+            altered_report = json.loads(case_report_path.read_text(encoding='utf-8'))
+            altered_report['engine']['csvCandidate'] = '0' * 64
+            case_report_path.write_text(json.dumps(altered_report), encoding='utf-8')
+            pre_status, pre_result = request(base, 'POST', case_preconditions)
+            if pre_status != 200 or pre_result['engine'] != 'changed' or pre_result['overall'] != 'new_report_required':
+                raise RuntimeError('Changement du moteur non détecté dans le rapport')
+            altered_report = json.loads(json.dumps(case_report))
+            altered_report['runtime']['unicode'] = '0.0.0'
+            case_report_path.write_text(json.dumps(altered_report), encoding='utf-8')
+            pre_status, pre_result = request(base, 'POST', case_preconditions)
+            if pre_status != 200 or pre_result['runtime'] != 'changed' or pre_result['overall'] != 'new_report_required':
+                raise RuntimeError('Changement du runtime non détecté dans le rapport')
+            case_report_path.write_text(json.dumps(case_report), encoding='utf-8')
+            print('OK Préconditions du rapport : moteur et runtime vérifiés séparément')
             case_revision_path = Path(temp) / 'revisions' / case_revision['id'].replace('-', '') / 'revision.json'
             changed_runtime = json.loads(case_revision_path.read_text(encoding='utf-8'))
             changed_runtime['runtime']['unicode'] = '0.0.0'

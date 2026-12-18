@@ -238,9 +238,37 @@ public static class LocalCsvImport
                 if (report.GetProperty("id").GetGuid() != id) return Results.Conflict(new { error = "report_unavailable" });
                 var sourceStatus = await CheckReportSource(root, report, http.RequestAborted);
                 var targetStatus = await CheckTarget(report, app.Configuration["LocalTarget:ConnectionString"], http.RequestAborted);
-                var refreshRequired = sourceStatus is "changed" or "missing" || targetStatus is "changed" or "not_available" or "unsupported_version";
-                var overall = refreshRequired ? "new_report_required" : sourceStatus == "intact" && targetStatus == "unchanged" ? "no_change_detected" : "inconclusive";
-                return Results.Ok(new { source = sourceStatus, target = targetStatus, overall, checkedAtUtc = DateTimeOffset.UtcNow });
+                var engineStatus = "not_available"; var runtimeStatus = "not_available";
+                if (report.TryGetProperty("engine", out var engineJson) && engineJson.ValueKind == JsonValueKind.Object)
+                {
+                    try
+                    {
+                        var recordedEngine = engineJson.Deserialize<LocalRevisions.EngineIdentity>(JsonOptions);
+                        var currentEngine = await LocalRevisions.ReadEngine(python, Path.Combine(Path.GetDirectoryName(inspector)!, "csv_value_check.py"), http.RequestAborted);
+                        engineStatus = recordedEngine == currentEngine ? "unchanged" : "changed";
+                        if (report.TryGetProperty("runtime", out var runtimeJson) && runtimeJson.ValueKind == JsonValueKind.Object)
+                        {
+                            var recordedRuntime = runtimeJson.Deserialize<LocalRevisions.RuntimeIdentity>(JsonOptions);
+                            var currentRuntime = await LocalRevisions.ReadRuntime(python, http.RequestAborted);
+                            runtimeStatus = recordedRuntime == currentRuntime ? "unchanged" : "changed";
+                        }
+                        else if (report.TryGetProperty("configuration", out var configuration) && configuration.TryGetProperty("transforms", out var transformJson) && transformJson.ValueKind == JsonValueKind.Array)
+                        {
+                            var recordedTransforms = transformJson.EnumerateArray().Select(value => value.GetString() ?? "").ToArray();
+                            var recordedColumns = configuration.GetProperty("columns").EnumerateArray().Select(value => value.GetString() ?? "").ToArray();
+                            runtimeStatus = LocalRevisions.NormalizeTransforms(recordedColumns, recordedTransforms) is null || LocalRevisions.NeedsRuntime(recordedTransforms) ? "not_available" : "not_required";
+                        }
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                    {
+                        app.Logger.LogWarning("Report engine check unavailable: {ErrorType}", error.GetType().Name);
+                        if (engineStatus == "not_available") engineStatus = "unavailable";
+                        else runtimeStatus = "unavailable";
+                    }
+                }
+                var refreshRequired = sourceStatus is "changed" or "missing" || targetStatus is "changed" or "not_available" or "unsupported_version" || engineStatus is "changed" or "not_available" || runtimeStatus is "changed" or "not_available";
+                var overall = refreshRequired ? "new_report_required" : sourceStatus == "intact" && targetStatus == "unchanged" && engineStatus == "unchanged" && runtimeStatus is "unchanged" or "not_required" ? "no_change_detected" : "inconclusive";
+                return Results.Ok(new { source = sourceStatus, target = targetStatus, engine = engineStatus, runtime = runtimeStatus, overall, checkedAtUtc = DateTimeOffset.UtcNow });
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or KeyNotFoundException or IOException or UnauthorizedAccessException)
             {

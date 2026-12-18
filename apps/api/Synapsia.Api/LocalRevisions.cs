@@ -146,7 +146,7 @@ public static class LocalRevisions
 
     public static bool NeedsRuntime(string[] transforms) => transforms.Any(value => value is "trim" or "trim_empty_to_null" or "lower" or "upper" or "trim_lower" or "trim_upper");
 
-    private static async Task<EngineIdentity> ReadEngine(string python, string script, CancellationToken token)
+    public static async Task<EngineIdentity> ReadEngine(string python, string script, CancellationToken token)
     {
         using var process = new Process { StartInfo = new ProcessStartInfo(python) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true } };
         process.StartInfo.ArgumentList.Add(script); process.StartInfo.ArgumentList.Add("--identity");
@@ -165,7 +165,7 @@ public static class LocalRevisions
         finally { if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); } }
     }
 
-    private static async Task<RuntimeIdentity> ReadRuntime(string python, CancellationToken token)
+    public static async Task<RuntimeIdentity> ReadRuntime(string python, CancellationToken token)
     {
         using var process = new Process { StartInfo = new ProcessStartInfo(python) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true } };
         process.StartInfo.ArgumentList.Add("-c");
