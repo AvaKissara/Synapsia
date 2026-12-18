@@ -46,6 +46,8 @@ def check(path, config):
     if headers != config['headers']:
         return {'ok': False, 'error': 'source_integrity_failed'}
     errors = []
+    all_errors = []
+    detail_count = 0
     invalid_rows = 0
     invalid_numbers = set()
     count = 0
@@ -157,6 +159,11 @@ def check(path, config):
         if reasons:
             invalid_rows += 1
             invalid_numbers.add(count)
+            if config.get('fullDetails'):
+                detail_count += len(reasons)
+                if detail_count > 100000:
+                    return {'ok': False, 'error': 'reject_detail_limit_exceeded'}
+                all_errors.append({'logicalNumber': count, 'reasons': reasons})
             if len(errors) < 50:
                 errors.append({'logicalNumber': count, 'reasons': reasons})
         elif config.get('compareTarget') and key_status == 'checked':
@@ -185,6 +192,9 @@ def check(path, config):
     result = {'ok': True, 'recordCount': count, 'invalidRows': invalid_rows, 'errors': errors, 'keyCheck': key_check}
     if config.get('preview'):
         result['preview'] = preview
+    if config.get('fullDetails'):
+        result['allErrors'] = all_errors
+        result['duplicateNumbers'] = sorted(duplicate_numbers) if key_status == 'checked' else []
     if config.get('compareTarget') and key_status == 'checked':
         result['candidates'] = [item for item in candidates if item['key'] is not None and len(keys[item['key']]) == 1]
     return result

@@ -20,6 +20,36 @@ API = ROOT / "apps" / "api" / "Synapsia.Api" / "Synapsia.Api.csproj"
 
 
 class CsvInspectionTests(unittest.TestCase):
+    def test_complete_rejection_details_are_distinct_from_bounded_examples(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = ('id,name\n' + ''.join(f'bad{n},x\n' for n in range(60)) + '7,a\n' * 55).encode()
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ',', 'headers': ['id', 'name'],
+                      'columns': [{'index': 0, 'name': 'id', 'type': 'bigint'}, {'index': 1, 'name': 'name', 'type': 'text'}],
+                      'keyStatus': 'checked', 'keyIndex': 0, 'compareTarget': True, 'fullDetails': True}
+            result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+            actual = json.loads(result.stdout)
+            self.assertEqual(len(actual['errors']), 50)
+            self.assertEqual(len(actual['allErrors']), 60)
+            self.assertEqual(len(actual['keyCheck']['groups'][0]['logicalNumbers']), 50)
+            self.assertEqual(len(actual['duplicateNumbers']), 55)
+            self.assertEqual(actual['keyCheck']['sourceRejectedRows'], 115)
+            self.assertNotIn('bad0', json.dumps(actual['allErrors']))
+
+    def test_rejection_details_over_limit_fail_without_partial_result(self):
+        script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'source.csv'
+            data = b'a,b\n' + b'x,x\n' * 50001
+            path.write_bytes(data)
+            config = {'sha256': hashlib.sha256(data).hexdigest(), 'delimiter': ',', 'headers': ['a', 'b'],
+                      'columns': [{'index': 0, 'name': 'a', 'type': 'integer'}, {'index': 1, 'name': 'b', 'type': 'integer'}],
+                      'keyStatus': 'checked', 'keyIndex': 0, 'compareTarget': True, 'fullDetails': True}
+            result = subprocess.run([sys.executable, str(script), str(path)], input=json.dumps(config).encode(), capture_output=True, check=True)
+            self.assertEqual(json.loads(result.stdout), {'ok': False, 'error': 'reject_detail_limit_exceeded'})
+
     def test_explicit_unicode_case_transform_before_key_checks(self):
         script = ROOT / 'scripts' / 'functional' / 'csv_value_check.py'
         with tempfile.TemporaryDirectory() as temp:
@@ -448,6 +478,29 @@ class LocalImportTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["error"], "target_not_configured")
         status, _ = self.request("GET", "/api/local/target/tables", headers={"Origin": "https://example.com"})
         self.assertEqual(status, 403)
+
+    def test_rejection_details_integrity_and_legacy_report(self):
+        report_id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+        directory = Path(self.temp.name) / 'reports' / report_id.replace('-', '')
+        directory.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, directory)
+        report_path = directory / 'report.json'
+        detail_path = directory / 'rejections.json'
+        path = '/api/local/reports/' + report_id + '/rejections'
+        report_path.write_text(json.dumps({'id': report_id}), encoding='utf-8')
+        status, _ = self.request('GET', path)
+        self.assertEqual(status, 404)
+        details = b'[{"logicalNumber":1,"code":"duplicate_key","source":null,"target":null}]'
+        detail_path.write_bytes(details)
+        report_path.write_text(json.dumps({'id': report_id, 'rejectionDetails': {'version': 1, 'sha256': hashlib.sha256(details).hexdigest()}}), encoding='utf-8')
+        status, body = self.request('GET', path)
+        self.assertEqual((status, body), (200, details))
+        status, _ = self.request('GET', path, headers={'Origin': 'https://example.com'})
+        self.assertEqual(status, 403)
+        detail_path.write_bytes(b'[]')
+        status, body = self.request('GET', path)
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(body)['error'], 'rejection_details_unavailable')
 
     def test_unknown_report_and_cross_origin(self):
         path = '/api/local/reports/11111111-1111-1111-1111-111111111111'

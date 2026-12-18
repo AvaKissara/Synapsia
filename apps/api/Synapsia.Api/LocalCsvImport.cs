@@ -21,8 +21,10 @@ public static class LocalCsvImport
         bool HasStandaloneUniqueIndexes);
     private sealed record TargetComparison(int Examined, int Excluded, int Absent, int Conforming, int Conflicting, List<object> Examples, TargetChecks TargetChecks, TargetSchemaFingerprint.Signature? TargetSignature);
     private sealed record ReportFinding(string Code, string Message);
+    private sealed record RejectionDetail(int LogicalNumber, string Code, string? Source, string? Target);
     private sealed record ReportSummary(Guid Id, DateTimeOffset GeneratedAtUtc, Guid SourceId, string Schema, string Table, int BlockingCount, int RejectThreshold, int RejectedDistinct);
     private sealed class InspectorUnavailableException(string reason) : Exception(reason);
+    private sealed class RejectionLimitException : Exception;
 
     public static void Map(WebApplication app)
     {
@@ -196,6 +198,32 @@ public static class LocalCsvImport
             {
                 app.Logger.LogWarning("Local report unavailable: {ErrorType}", error.GetType().Name);
                 return Results.Conflict(new { error = "report_unavailable" });
+            }
+        });
+
+        app.MapGet("/api/local/reports/{id:guid}/rejections", async (Guid id, HttpContext http) =>
+        {
+            if (!IsLocal(http)) return Results.StatusCode(403);
+            var directory = Path.Combine(root, "reports", id.ToString("N"));
+            try
+            {
+                var reportPath = Path.Combine(directory, "report.json"); var detailPath = Path.Combine(directory, "rejections.json");
+                if (!File.Exists(reportPath)) return Results.NotFound(new { error = "report_not_found" });
+                using var report = JsonDocument.Parse(await File.ReadAllTextAsync(reportPath, http.RequestAborted));
+                if (report.RootElement.GetProperty("id").GetGuid() != id) return Results.Conflict(new { error = "report_unavailable" });
+                if (!report.RootElement.TryGetProperty("rejectionDetails", out var details)) return Results.NotFound(new { error = "rejection_details_unavailable" });
+                if (!File.Exists(detailPath)) return Results.Conflict(new { error = "rejection_details_unavailable" });
+                var size = new FileInfo(detailPath).Length;
+                if (size > 67108864) return Results.Conflict(new { error = "rejection_details_unavailable" });
+                var bytes = await File.ReadAllBytesAsync(detailPath, http.RequestAborted);
+                if (bytes.Length != size || details.GetProperty("version").GetInt32() != 1 || !string.Equals(Convert.ToHexStringLower(SHA256.HashData(bytes)), details.GetProperty("sha256").GetString(), StringComparison.Ordinal))
+                    return Results.Conflict(new { error = "rejection_details_unavailable" });
+                return Results.File(bytes, "application/json; charset=utf-8");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
+            {
+                app.Logger.LogWarning("Rejection details unavailable: {ErrorType}", error.GetType().Name);
+                return Results.Conflict(new { error = "rejection_details_unavailable" });
             }
         });
 
@@ -390,22 +418,39 @@ public static class LocalCsvImport
                 {
                     var output = process.StandardOutput.ReadToEndAsync(http.RequestAborted);
                     var stderr = process.StandardError.ReadToEndAsync(http.RequestAborted);
-                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings, keyStatus, keyIndices, compareTarget, preview = request.Preview, expectedRuntime, expectedEngine }, JsonOptions, http.RequestAborted);
+                    await JsonSerializer.SerializeAsync(process.StandardInput.BaseStream, new { sha256 = info.Sha256, delimiter = info.Delimiter, headers, columns = mappings, keyStatus, keyIndices, compareTarget, preview = request.Preview, fullDetails = request.CreateReport, expectedRuntime, expectedEngine }, JsonOptions, http.RequestAborted);
                     process.StandardInput.Close();
                     await process.WaitForExitAsync(http.RequestAborted);
                     var text = await output; await stderr;
                     if (process.ExitCode != 0) return Results.Json(new { error = "csv_inspector_unavailable" }, statusCode: 503);
                     using var result = JsonDocument.Parse(text);
-                    if (!result.RootElement.GetProperty("ok").GetBoolean()) return Results.Conflict(new { error = result.RootElement.GetProperty("error").GetString() });
+                    if (!result.RootElement.GetProperty("ok").GetBoolean())
+                    {
+                        var errorCode = result.RootElement.GetProperty("error").GetString();
+                        return errorCode == "reject_detail_limit_exceeded" ? Results.UnprocessableEntity(new { error = errorCode }) : Results.Conflict(new { error = errorCode });
+                    }
                     if (compareTarget)
                     {
-                        var comparison = await CompareTarget(connectionString, request.Schema, request.Table, primary, mappings, result.RootElement, request.CreateReport, http.RequestAborted);
+                        var (comparison, targetRejections) = await CompareTarget(connectionString, request.Schema, request.Table, primary, mappings, result.RootElement, request.CreateReport, http.RequestAborted);
                         if (request.CreateReport)
                         {
                             var sourceRejects = result.RootElement.GetProperty("keyCheck").GetProperty("sourceRejectedRows").GetInt32();
                             if (comparison.Excluded != sourceRejects) throw new InvalidOperationException("Inconsistent rejected row accounting");
                             var rejected = sourceRejects + comparison.Conflicting;
                             var exceeded = rejected > request.RejectThreshold!.Value;
+                            var rejectionDetails = new List<RejectionDetail>();
+                            foreach (var row in result.RootElement.GetProperty("allErrors").EnumerateArray())
+                                foreach (var reason in row.GetProperty("reasons").EnumerateArray())
+                                    rejectionDetails.Add(new(row.GetProperty("logicalNumber").GetInt32(), reason.GetProperty("reason").GetString()!, reason.GetProperty("source").GetString(), reason.GetProperty("target").GetString()));
+                            foreach (var number in result.RootElement.GetProperty("duplicateNumbers").EnumerateArray())
+                                rejectionDetails.Add(new(number.GetInt32(), "duplicate_key", null, null));
+                            rejectionDetails.AddRange(targetRejections);
+                            if (rejectionDetails.Count > 100000) return Results.UnprocessableEntity(new { error = "reject_detail_limit_exceeded" });
+                            rejectionDetails.Sort((a, b) => a.LogicalNumber.CompareTo(b.LogicalNumber));
+                            if (rejectionDetails.Select(item => item.LogicalNumber).Distinct().Count() != rejected) throw new InvalidOperationException("Inconsistent rejection details");
+                            var rejectionBytes = JsonSerializer.SerializeToUtf8Bytes(rejectionDetails, JsonOptions);
+                            if (rejectionBytes.Length > 67108864) return Results.UnprocessableEntity(new { error = "reject_detail_limit_exceeded" });
+                            var rejectionDigest = Convert.ToHexStringLower(SHA256.HashData(rejectionBytes));
                             var reportId = Guid.NewGuid();
                             var report = new {
                                 id = reportId, version = 1, generatedAtUtc = DateTimeOffset.UtcNow, status = "partial", revisionId = request.RevisionId, runtime = expectedRuntime, engine = expectedEngine,
@@ -416,6 +461,7 @@ public static class LocalCsvImport
                                 values = new { invalidRows = result.RootElement.GetProperty("invalidRows").GetInt32(), errors = result.RootElement.GetProperty("errors").Clone() },
                                 key = result.RootElement.GetProperty("keyCheck").Clone(), comparison, targetChecks = comparison.TargetChecks, targetSignature = comparison.TargetSignature,
                                 rejectionThreshold = new { limit = request.RejectThreshold.Value, detectedDistinct = rejected, sourceRejected = sourceRejects, targetConflicts = comparison.Conflicting, exceeded },
+                                rejectionDetails = new { version = 1, count = rejectionDetails.Count, rejectedRows = rejected, sha256 = rejectionDigest },
                                 findings = ClassifyFindings(comparison, result.RootElement, exceeded),
                                 limitations = new[] { "integer_and_decimal_conversion_feasibility_only", "date_iso_boolean_literals_only", "text_nul_and_varchar_length_only", "primary_key_integer_or_c_text_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
                             };
@@ -425,6 +471,7 @@ public static class LocalCsvImport
                             try
                             {
                                 Directory.CreateDirectory(staging);
+                                await File.WriteAllBytesAsync(Path.Combine(staging, "rejections.json"), rejectionBytes, http.RequestAborted);
                                 await using (var file = new FileStream(Path.Combine(staging, "report.json"), FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.Asynchronous))
                                 {
                                     await JsonSerializer.SerializeAsync(file, report, JsonOptions, http.RequestAborted);
@@ -441,6 +488,7 @@ public static class LocalCsvImport
                 }
                 finally { if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); } }
             }
+            catch (RejectionLimitException) { return Results.UnprocessableEntity(new { error = "reject_detail_limit_exceeded" }); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NpgsqlException or System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException or TimeoutException)
             {
                 app.Logger.LogWarning("CSV value check unavailable: {ErrorType}", error.GetType().Name);
@@ -522,7 +570,7 @@ public static class LocalCsvImport
 
     private static bool IsSupportedValueType(string type) => type is "integer" or "bigint" or "date" or "boolean" || IsTextValueType(type) || IsNumericValueType(type);
 
-    private static async Task<TargetComparison> CompareTarget(string connectionString, string schema, string table, string[] keys, List<ValueMapping> mappings, JsonElement result, bool captureSignature, CancellationToken token)
+    private static async Task<(TargetComparison Comparison, List<RejectionDetail> Rejections)> CompareTarget(string connectionString, string schema, string table, string[] keys, List<ValueMapping> mappings, JsonElement result, bool captureSignature, CancellationToken token)
     {
         var candidates = result.GetProperty("candidates").EnumerateArray().Select(e => e.Clone()).ToArray();
         var keyPositions = keys.Select(key => mappings.FindIndex(mapping => mapping.Name == key)).ToArray();
@@ -539,6 +587,7 @@ public static class LocalCsvImport
         var sql = $"SELECT {fields} FROM {quote.QuoteIdentifier(schema)}.{quote.QuoteIdentifier(table)} AS t JOIN unnest({parameters}) AS incoming({aliases}) ON {predicates}";
         var absent = 0; var conforming = 0; var conflicting = 0;
         var examples = new List<object>();
+        var targetRejections = new List<RejectionDetail>();
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, token);
@@ -595,12 +644,12 @@ public static class LocalCsvImport
                         };
                         if (!matches) differingColumns.Add(mappings[index].Name);
                     }
-                    if (differingColumns.Count == 0) { conforming++; status = "conforming"; } else { conflicting++; status = "conflicting"; }
+                    if (differingColumns.Count == 0) { conforming++; status = "conforming"; } else { conflicting++; status = "conflicting"; if (captureSignature) foreach (var column in differingColumns) { if (targetRejections.Count >= 100000) throw new RejectionLimitException(); targetRejections.Add(new(number, "target_conflict", null, column)); } }
                 }
                 if (examples.Count < 50) examples.Add(new { logicalNumber = number, status, differingColumns });
             }
         }
-        return new TargetComparison(candidates.Length, result.GetProperty("recordCount").GetInt32() - candidates.Length, absent, conforming, conflicting, examples, targetChecks, targetSignature);
+        return (new TargetComparison(candidates.Length, result.GetProperty("recordCount").GetInt32() - candidates.Length, absent, conforming, conflicting, examples, targetChecks, targetSignature), targetRejections);
     }
 
     private static async Task<TargetChecks> InspectTarget(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema, string table, List<ValueMapping> mappings, CancellationToken token)

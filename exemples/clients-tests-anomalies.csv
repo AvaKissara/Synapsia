@@ -1,0 +1,10 @@
+id,nom,email
+101,Alice Martin,alice@example.test
+102,Bob Bernard,bob@example.test
+103, Chloé Durand ,chloe@example.test
+104,Dina Lopez,dina@example.test
+0104,Dina Doublon,doublon@example.test
+invalide,Emma Petit,emma@example.test
+9223372036854775808,Farid Roux,farid@example.test
+105,,sans-nom@example.test
+106,Élodie Noël,elodie@example.test

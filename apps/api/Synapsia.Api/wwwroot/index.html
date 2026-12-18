@@ -108,12 +108,18 @@
       <button id="download-report" type="button">Télécharger le rapport JSON</button>
       <button id="download-reject-excerpt" type="button">Télécharger l’extrait des anomalies (CSV)</button>
       <p class="hint">Extrait limité aux détails conservés dans le rapport, sans valeurs brutes : il peut manquer des anomalies. Une apostrophe protège les cellules à risque de formule ; cet export de consultation ne convient pas à la réimportation.</p>
+      <button id="download-rejections" type="button">Télécharger tous les rejets constatés (CSV)</button>
+      <button id="view-rejections" type="button">Consulter tous les rejets constatés</button>
+      <p class="hint">Pour les nouveaux rapports uniquement. Les rejets reflètent les contrôles partiels et peuvent comporter plusieurs motifs par ligne. Les cellules à risque de formule sont protégées pour la consultation.</p>
+      <p id="rejection-download-status" class="status" role="status" aria-live="polite"></p>
+      <div id="rejection-list" hidden><p id="rejection-page-status"></p><ul id="rejection-page"></ul><button id="rejection-prev" type="button">Page précédente</button> <button id="rejection-next" type="button">Page suivante</button></div>
     </section>
     <p class="footnote">Première étape locale sur données synthétiques. La simulation et la migration ne sont pas encore disponibles.</p>
   </main>
   <script>
     const form = document.getElementById('import-form'), status = document.getElementById('status'), submit = document.getElementById('submit');
     let activeSource = null, activeRevision = null, currentReport = null, navigationVersion = 0, reportsVersion = 0, revisionsVersion = 0;
+    let rejectionItems = [], rejectionPage = 0;
     function valueReason(code) { return ({ integer_range: 'entier hors limites', integer_format: 'format entier invalide', text_too_long: 'texte trop long pour la colonne', text_nul: 'caractère nul interdit dans un texte PostgreSQL', transform_too_large: 'résultat de transformation trop volumineux', empty_key: 'clé textuelle vide', date_invalid: 'date invalide au format AAAA-MM-JJ', boolean_invalid: 'booléen différent de true ou false', decimal_format: 'format décimal invalide', decimal_scale: 'décimal non représentable sans arrondi', decimal_range: 'décimal hors précision autorisée' })[code] || 'motif non reconnu'; }
     function conversionLabel(code) { return ({ date_yyyy_mm_dd: 'date AAAA-MM-JJ', bool_true_false: 'booléen true/false', decimal_dot: 'décimal avec point', decimal_comma: 'décimal avec virgule', none: 'aucune' })[code || 'none'] || 'non reconnue'; }
     function transformLabel(code) { return ({ none: 'aucune', trim: 'retirer les espaces aux extrémités', empty_to_null: 'vide → NULL', trim_empty_to_null: 'retirer les espaces puis vide → NULL', lower: 'minuscules', upper: 'majuscules', trim_lower: 'retirer les espaces puis minuscules', trim_upper: 'retirer les espaces puis majuscules' })[code || 'none'] || 'non reconnue'; }
@@ -125,6 +131,8 @@
     function clearReport() { currentReport = null; document.getElementById('report-section').hidden = true; document.getElementById('report-content').replaceChildren(); document.getElementById('target-signature-status').textContent = ''; }
     function showReport(report) {
       currentReport = report;
+      document.getElementById('rejection-download-status').textContent = '';
+      rejectionItems = []; rejectionPage = 0; document.getElementById('rejection-list').hidden = true;
       const targetChecks = report.targetChecks;
       const content = document.getElementById('report-content'); content.replaceChildren();
       const lines = [
@@ -162,6 +170,14 @@
       const link = document.createElement('a'); link.href = url; link.download = `synapsia-simulation-partielle-${currentReport.id}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
     // BEGIN REJECT EXCERPT
+    function formatRejectionCsv(rows) {
+      function cell(value) {
+        let text = String(value);
+        if (/^\s*[=+\-@\t\r\n]/u.test(text)) text = "'" + text;
+        return '"' + text.replaceAll('"', '""') + '"';
+      }
+      return '\ufeff' + rows.map(row => row.map(cell).join(',')).join('\r\n') + '\r\n';
+    }
     function rejectExcerptCsv(report) {
       const rows = [['ligne', 'code_motif', 'colonne_source', 'colonne_cible', 'revision', 'portee']];
       const add = (number, code, source, target) => rows.push([number, code, source || '', target || '', report.revisionId || '', 'extrait_limite']);
@@ -171,12 +187,12 @@
         const targets = row.differingColumns?.length ? row.differingColumns : [''];
         for (const target of targets) add(row.logicalNumber, 'target_conflict', '', target);
       }
-      function cell(value) {
-        let text = String(value);
-        if (/^\s*[=+\-@\t\r\n]/u.test(text)) text = "'" + text;
-        return '"' + text.replaceAll('"', '""') + '"';
-      }
-      return '\ufeff' + rows.map(row => row.map(cell).join(',')).join('\r\n') + '\r\n';
+      return formatRejectionCsv(rows);
+    }
+    function rejectDetailsCsv(report, details) {
+      const rows = [['ligne', 'code_motif', 'colonne_source', 'colonne_cible', 'revision', 'portee']];
+      for (const item of details) rows.push([item.logicalNumber, item.code, item.source || '', item.target || '', report.revisionId || '', 'controles_partiels']);
+      return formatRejectionCsv(rows);
     }
     // END REJECT EXCERPT
     document.getElementById('download-reject-excerpt').addEventListener('click', () => {
@@ -184,6 +200,41 @@
       const url = URL.createObjectURL(new Blob([rejectExcerptCsv(currentReport)], { type: 'text/csv;charset=utf-8' }));
       const link = document.createElement('a'); link.href = url; link.download = `synapsia-anomalies-extrait-${currentReport.id}.csv`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
+    document.getElementById('download-rejections').addEventListener('click', async event => {
+      if (!currentReport) return;
+      const report = currentReport, message = document.getElementById('rejection-download-status');
+      event.currentTarget.disabled = true; message.textContent = 'Chargement des rejets…';
+      try {
+        const response = await fetch('/api/local/reports/' + report.id + '/rejections');
+        if (!response.ok) throw new Error('Détails complets indisponibles ou altérés ; générez un nouveau rapport.');
+        const details = await response.json();
+        if (!currentReport || currentReport.id !== report.id) return;
+        const url = URL.createObjectURL(new Blob([rejectDetailsCsv(report, details)], { type: 'text/csv;charset=utf-8' }));
+        const link = document.createElement('a'); link.href = url; link.download = `synapsia-rejets-${report.id}.csv`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+        message.textContent = `${report.rejectionDetails.rejectedRows} ligne(s) rejetée(s) ; ${details.length} motif(s) constaté(s) dans les contrôles partiels.`;
+      } catch (error) { if (currentReport && currentReport.id === report.id) message.textContent = error.message; }
+      finally { event.currentTarget.disabled = false; }
+    });
+    function renderRejectionPage() {
+      const start = rejectionPage * 100, page = document.getElementById('rejection-page'); page.replaceChildren();
+      for (const item of rejectionItems.slice(start, start + 100)) { const li = document.createElement('li'); li.textContent = `Ligne ${item.logicalNumber} : ${item.code}${item.source ? ` · source : ${item.source}` : ''}${item.target ? ` · cible : ${item.target}` : ''}`; page.append(li); }
+      document.getElementById('rejection-page-status').textContent = rejectionItems.length ? `Motifs ${start + 1} à ${Math.min(start + 100, rejectionItems.length)} sur ${rejectionItems.length}.` : 'Aucun rejet constaté.';
+      document.getElementById('rejection-prev').disabled = rejectionPage === 0;
+      document.getElementById('rejection-next').disabled = start + 100 >= rejectionItems.length;
+    }
+    document.getElementById('view-rejections').addEventListener('click', async event => {
+      if (!currentReport) return;
+      const report = currentReport, message = document.getElementById('rejection-download-status'); event.currentTarget.disabled = true; message.textContent = 'Chargement des rejets…';
+      try {
+        const response = await fetch('/api/local/reports/' + report.id + '/rejections');
+        if (!response.ok) throw new Error('Détails complets indisponibles ou altérés ; générez un nouveau rapport.');
+        const details = await response.json(); if (!currentReport || currentReport.id !== report.id) return;
+        rejectionItems = details; rejectionPage = 0; document.getElementById('rejection-list').hidden = false; renderRejectionPage(); message.textContent = `${report.rejectionDetails.rejectedRows} ligne(s) rejetée(s) ; ${details.length} motif(s) constaté(s) dans les contrôles partiels.`;
+      } catch (error) { if (currentReport && currentReport.id === report.id) message.textContent = error.message; }
+      finally { event.currentTarget.disabled = false; }
+    });
+    document.getElementById('rejection-prev').addEventListener('click', () => { if (rejectionPage > 0) { rejectionPage--; renderRejectionPage(); } });
+    document.getElementById('rejection-next').addEventListener('click', () => { if ((rejectionPage + 1) * 100 < rejectionItems.length) { rejectionPage++; renderRejectionPage(); } });
     document.getElementById('check-target-signature').addEventListener('click', async event => {
       if (!currentReport) return;
       const reportId = currentReport.id, button = event.currentTarget, message = document.getElementById('target-signature-status');
@@ -342,6 +393,7 @@
         if (!response.ok && data.error === 'revision_runtime_mismatch') throw new Error('La version du moteur Python ou Unicode a changé depuis cette révision. Créez une nouvelle révision et relancez la simulation.');
         if (!response.ok && data.error === 'revision_engine_missing') throw new Error('Cette ancienne révision ne contient pas les empreintes du moteur. Créez une nouvelle révision avant de générer un rapport.');
         if (!response.ok && data.error === 'revision_engine_mismatch') throw new Error('Les fichiers du moteur ont changé depuis cette révision. Créez une nouvelle révision et relancez la simulation.');
+        if (!response.ok && data.error === 'reject_detail_limit_exceeded') throw new Error('Le nombre ou la taille des motifs dépasse la limite de cette version ; aucun rapport complet des rejets n’a été enregistré.');
         if (!response.ok) throw new Error(data.error === 'mapping_type_unavailable' ? 'Ce contrôle accepte text, varchar(n), integer, bigint, date, boolean et numeric(p,s) dans les limites prises en charge.' : data.error === 'mapping_conversion_mismatch' ? 'Choisissez une conversion explicite compatible avec chaque colonne date, boolean ou numeric ; laissez « Aucune » pour les autres types.' : data.error === 'source_integrity_failed' ? 'La source a été modifiée : importez une nouvelle version.' : data.error === 'revision_mismatch' ? 'La révision ne correspond plus à la source, à la cible ou à la configuration. Créez une nouvelle révision.' : data.error === 'revision_not_found' ? 'La révision enregistrée est introuvable.' : data.error === 'invalid_mapping' ? 'Vérifiez les colonnes mappées, leurs conversions et leurs doublons.' : data.error === 'invalid_reject_threshold' ? 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.' : data.error === 'primary_key_unmapped' ? 'Toutes les colonnes de la clé primaire doivent être mappées avant comparaison.' : data.error === 'unsupported_text_collation' ? 'Chaque composante textuelle exige la collation PostgreSQL C déterministe sur la colonne et son index, ainsi qu’une base UTF-8.' : data.error === 'unsupported_primary_key' ? 'La comparaison nécessite une clé primaire entière ou textuelle prise en charge et non différée.' : 'La vérification est indisponible.');
         if (!activeSource || activeSource.id !== sourceId || (createReport && (!activeRevision || activeRevision.id !== revisionId)) || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), createReport ? document.getElementById('reject-threshold').valueAsNumber : null, currentConversions(), currentTransforms()]) !== snapshot) { result.textContent = 'La révision, le mapping ou le seuil a changé ; relancez la vérification.'; return; }
         result.replaceChildren();

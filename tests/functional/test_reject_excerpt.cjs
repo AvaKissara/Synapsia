@@ -7,6 +7,7 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '../../apps/api/Synapsia.Api/wwwroot/index.html'), 'utf8');
 const code = html.split('// BEGIN REJECT EXCERPT')[1].split('// END REJECT EXCERPT')[0];
 const csv = vm.runInNewContext(code + '\nrejectExcerptCsv');
+const fullCsv = vm.runInNewContext(code + '\nrejectDetailsCsv');
 
 test('extrait les motifs sans valeurs et conserve les chevauchements', () => {
   const report = {
@@ -43,4 +44,11 @@ test('accepte les anciens constats sans liste de colonnes divergentes', () => {
   const report = { revisionId: null, values: { errors: [] }, key: { groups: [] },
     comparison: { examples: [{ logicalNumber: 3, status: 'conflicting' }] } };
   assert.match(csv(report), /"3","target_conflict","","","","extrait_limite"/);
+});
+
+test('exporte tous les motifs conservés en protégeant les cellules', () => {
+  const details = Array.from({ length: 120 }, (_, index) => ({ logicalNumber: index + 1, code: 'integer_format', source: '=id', target: 'id' }));
+  const result = fullCsv({ revisionId: 'rev' }, details);
+  assert.equal(result.split('\r\n').length - 1, 121);
+  assert.match(result, /"120","integer_format","'=id","id","rev","controles_partiels"/);
 });

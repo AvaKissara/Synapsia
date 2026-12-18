@@ -47,11 +47,14 @@ def main():
         sql = """
             CREATE TABLE public.compare_fixture (id bigint PRIMARY KEY, name text NOT NULL);
             INSERT INTO public.compare_fixture VALUES (1, 'Alice'), (2, 'Autre');
+            CREATE TABLE public.rejections_fixture (id bigint PRIMARY KEY, name text NOT NULL);
+            INSERT INTO public.rejections_fixture SELECT n, 'valeur_cible' FROM generate_series(1, 60) AS n;
             CREATE TABLE public.unique_index_fixture (id bigint PRIMARY KEY, name text NOT NULL);
             CREATE UNIQUE INDEX unique_index_expression ON public.unique_index_fixture (lower(name)) WHERE name <> '';
             CREATE ROLE compare_reader LOGIN PASSWORD 'synthetic_reader';
             GRANT USAGE ON SCHEMA public TO compare_reader;
             GRANT SELECT ON public.compare_fixture TO compare_reader;
+            GRANT SELECT, INSERT ON public.rejections_fixture TO compare_reader;
             GRANT SELECT, INSERT ON public.unique_index_fixture TO compare_reader;
             CREATE TABLE public.varchar_fixture (id bigint PRIMARY KEY, label varchar(4) NOT NULL);
             INSERT INTO public.varchar_fixture VALUES (1, 'café');
@@ -636,6 +639,38 @@ def main():
             if case_status != 409:
                 raise RuntimeError('Changement de casse accepté dans une révision figée')
             print('OK Casse Unicode explicite, doublons et comparaison sous révision figée')
+            large_csv = ('id,name\n' + ''.join(f'{n},autre\n' for n in range(1, 61))
+                         + ''.join(f'invalide{n},valeur\n' for n in range(60)) + '1000,doublon\n' * 55).encode()
+            large_body = (f'--{boundary}\r\nContent-Disposition: form-data; name="delimiter"\r\n\r\n,\r\n'
+                          f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="rejections.csv"\r\n'
+                          'Content-Type: text/csv\r\n\r\n').encode() + large_csv + f'\r\n--{boundary}--\r\n'.encode()
+            large_status, large_source = request(base, 'POST', '/api/local/sources', large_body, {'Content-Type': 'multipart/form-data; boundary=' + boundary})
+            if large_status != 201:
+                raise RuntimeError('Import du scénario de rejets multiples refusé')
+            large_request = {'sourceId': large_source['id'], 'schema': 'public', 'table': 'rejections_fixture', 'columns': ['id', 'name'], 'createReport': True, 'rejectThreshold': 175}
+            large_status, large_result = request(base, 'POST', '/api/local/target/check-values', json.dumps(large_request).encode(), {'Content-Type': 'application/json'})
+            if large_status != 200:
+                raise RuntimeError(f'Rapport des rejets multiples refusé : HTTP {large_status}, {large_result}')
+            large_report = large_result['report']; detail_path = '/api/local/reports/' + large_report['id'] + '/rejections'
+            detail_status, detail_result = request(base, 'GET', detail_path)
+            if (detail_status != 200 or len(detail_result) != 175 or large_report['rejectionDetails']['rejectedRows'] != 175
+                    or len({item['logicalNumber'] for item in detail_result}) != 175
+                    or sum(item['code'] == 'target_conflict' for item in detail_result) != 60
+                    or sum(item['code'] == 'integer_format' for item in detail_result) != 60
+                    or sum(item['code'] == 'duplicate_key' for item in detail_result) != 55
+                    or 'valeur_cible' in json.dumps(detail_result) or 'invalide0' in json.dumps(detail_result)):
+                raise RuntimeError('Détails complets de rejets incorrects')
+            detail_file = Path(temp) / 'reports' / large_report['id'].replace('-', '') / 'rejections.json'
+            original_detail_bytes = detail_file.read_bytes()
+            detail_file.write_text('[]', encoding='utf-8')
+            detail_status, _ = request(base, 'GET', detail_path)
+            if detail_status != 409:
+                raise RuntimeError('Détails altérés acceptés')
+            detail_file.write_bytes(original_detail_bytes)
+            detail_status, _ = request(base, 'GET', detail_path, headers={'Origin': 'https://example.com'})
+            if detail_status != 403:
+                raise RuntimeError('Détails accessibles depuis une origine externe')
+            print('OK 175 rejets complets au-delà des aperçus ; altération refusée')
             final = command('docker', 'exec', container, 'psql', '-X', '-A', '-t', '-U', 'postgres', '-c',
                             "SELECT string_agg(id::text || ':' || name, ',' ORDER BY id) FROM public.compare_fixture")
             if final != '1:Alice,2:Autre':
@@ -663,6 +698,10 @@ def main():
             if status != 200 or restored != report:
                 raise RuntimeError('Le rapport ne survit pas au redémarrage')
             print('OK Rapport et configuration retrouvés après redémarrage')
+            detail_status, restored_details = request(base, 'GET', detail_path)
+            if detail_status != 200 or restored_details != detail_result:
+                raise RuntimeError('Détails complets non retrouvés après redémarrage')
+            print('OK Détails complets retrouvés après redémarrage')
             revision_status, fetched_revision = request(base, 'GET', revision_path)
             list_status, revision_list = request(base, 'GET', '/api/local/revisions')
             if revision_status != 200 or fetched_revision != revision or list_status != 200 or not any(item['id'] == revision['id'] for item in revision_list['revisions']):
