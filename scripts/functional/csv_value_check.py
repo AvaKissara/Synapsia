@@ -10,14 +10,25 @@ import sys
 import unicodedata
 from pathlib import Path
 
+import csv_inspect
+import spike03_csv_candidate
+import spike03_numeric_candidate
 from csv_inspect import MAX_BYTES, MAX_FIELD_BYTES, MAX_RECORDS, check_values, checked_lines
 from spike03_numeric_candidate import ValueRejected, parse_decimal
+
+
+def engine_identity():
+    paths = {'valueCheck': __file__, 'csvInspect': csv_inspect.__file__,
+             'csvCandidate': spike03_csv_candidate.__file__, 'numericCandidate': spike03_numeric_candidate.__file__}
+    return {name: hashlib.sha256(Path(path).read_bytes()).hexdigest() for name, path in paths.items()}
 
 
 def check(path, config):
     runtime = {'implementation': sys.implementation.name, 'python': '.'.join(map(str, sys.version_info[:3])), 'unicode': unicodedata.unidata_version}
     if config.get('expectedRuntime') is not None and config['expectedRuntime'] != runtime:
         return {'ok': False, 'error': 'revision_runtime_mismatch'}
+    if config.get('expectedEngine') is not None and config['expectedEngine'] != engine_identity():
+        return {'ok': False, 'error': 'revision_engine_mismatch'}
     if any(column.get('transform', 'none') not in ('none', 'trim', 'empty_to_null', 'trim_empty_to_null', 'lower', 'upper', 'trim_lower', 'trim_upper') for column in config['columns']):
         return {'ok': False, 'error': 'invalid_mapping'}
     if any(column.get('transform') in ('empty_to_null', 'trim_empty_to_null') and column['type'] != 'text' and not column['type'].startswith('character varying(') for column in config['columns']):
@@ -180,6 +191,9 @@ def check(path, config):
 
 
 def main():
+    if len(sys.argv) == 2 and sys.argv[1] == '--identity':
+        sys.stdout.buffer.write(json.dumps(engine_identity()).encode('utf-8'))
+        return
     try:
         config = json.load(sys.stdin)
         result = check(Path(sys.argv[1]), config)

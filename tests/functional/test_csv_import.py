@@ -41,6 +41,9 @@ class CsvInspectionTests(unittest.TestCase):
             config['expectedRuntime'] = {'implementation': 'unknown', 'python': '0.0.0', 'unicode': '0.0.0'}
             self.assertEqual(run()['error'], 'revision_runtime_mismatch')
             config.pop('expectedRuntime')
+            config['expectedEngine'] = {'valueCheck': '0' * 64}
+            self.assertEqual(run()['error'], 'revision_engine_mismatch')
+            config.pop('expectedEngine')
             config['columns'][1]['type'] = 'bigint'
             self.assertEqual(run()['error'], 'invalid_mapping')
             self.assertEqual(path.read_bytes(), data)
@@ -527,6 +530,7 @@ class LocalImportTests(unittest.TestCase):
         revision['configuration']['conversions'] = None
         revision['configuration']['transforms'] = None
         revision['runtime'] = None
+        revision['engine'] = None
         self.assertEqual(json.loads(body), revision)
         status, body = self.request('GET', '/api/local/revisions')
         self.assertEqual(status, 200)

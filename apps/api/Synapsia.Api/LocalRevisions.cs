@@ -16,9 +16,10 @@ public static class LocalRevisions
     public sealed record RevisionTarget(string Schema, string Table, string ConnectionIdentity);
     public sealed record RevisionConfiguration(string[] Columns, int RejectThreshold, string[]? Conversions = null, string[]? Transforms = null);
     public sealed record RuntimeIdentity(string Implementation, string Python, string Unicode);
-    public sealed record Revision(Guid Id, int Version, DateTimeOffset CreatedAtUtc, string Status, RevisionSource Source, RevisionTarget Target, RevisionConfiguration Configuration, RuntimeIdentity? Runtime = null);
+    public sealed record EngineIdentity(string ValueCheck, string CsvInspect, string CsvCandidate, string NumericCandidate);
+    public sealed record Revision(Guid Id, int Version, DateTimeOffset CreatedAtUtc, string Status, RevisionSource Source, RevisionTarget Target, RevisionConfiguration Configuration, RuntimeIdentity? Runtime = null, EngineIdentity? Engine = null);
 
-    public static void Map(WebApplication app, string root)
+    public static void Map(WebApplication app, string root, string inspector)
     {
         app.MapPost("/api/local/revisions", async (HttpContext http) =>
         {
@@ -56,8 +57,9 @@ public static class LocalRevisions
                     if (file.Length != source.SizeBytes || !string.Equals(hash, source.Sha256, StringComparison.OrdinalIgnoreCase)) return Results.Conflict(new { error = "source_integrity_failed" });
                 }
                 var runtime = NeedsRuntime(transforms) ? await ReadRuntime(app.Configuration["CsvImport:Python"] ?? "python3", http.RequestAborted) : null;
+                var engine = await ReadEngine(app.Configuration["CsvImport:Python"] ?? "python3", Path.Combine(Path.GetDirectoryName(inspector)!, "csv_value_check.py"), http.RequestAborted);
                 var revision = new Revision(Guid.NewGuid(), 1, DateTimeOffset.UtcNow, "draft", new RevisionSource(source.Id, source.Sha256, source.Delimiter, count),
-                    new RevisionTarget(request.Schema, request.Table, targetIdentity), new RevisionConfiguration(request.Columns, request.RejectThreshold, conversions, transforms), runtime);
+                    new RevisionTarget(request.Schema, request.Table, targetIdentity), new RevisionConfiguration(request.Columns, request.RejectThreshold, conversions, transforms), runtime, engine);
                 var revisions = Path.Combine(root, "revisions"); var staging = Path.Combine(revisions, revision.Id.ToString("N") + ".pending"); var final = Path.Combine(revisions, revision.Id.ToString("N"));
                 try
                 {
@@ -143,6 +145,25 @@ public static class LocalRevisions
     }
 
     public static bool NeedsRuntime(string[] transforms) => transforms.Any(value => value is "trim" or "trim_empty_to_null" or "lower" or "upper" or "trim_lower" or "trim_upper");
+
+    private static async Task<EngineIdentity> ReadEngine(string python, string script, CancellationToken token)
+    {
+        using var process = new Process { StartInfo = new ProcessStartInfo(python) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true } };
+        process.StartInfo.ArgumentList.Add(script); process.StartInfo.ArgumentList.Add("--identity");
+        if (!process.Start()) throw new InvalidOperationException("Python unavailable");
+        try
+        {
+            var output = process.StandardOutput.ReadToEndAsync(token);
+            var errors = process.StandardError.ReadToEndAsync(token);
+            await process.WaitForExitAsync(token);
+            var text = await output; await errors;
+            if (process.ExitCode != 0 || text.Length > 1024) throw new InvalidOperationException("Engine identity unavailable");
+            var engine = JsonSerializer.Deserialize<EngineIdentity>(text, JsonOptions);
+            if (engine is null || new[] { engine.ValueCheck, engine.CsvInspect, engine.CsvCandidate, engine.NumericCandidate }.Any(value => value is null || value.Length != 64 || !value.All(Uri.IsHexDigit))) throw new JsonException("Invalid engine identity");
+            return engine;
+        }
+        finally { if (!process.HasExited) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(); } }
+    }
 
     private static async Task<RuntimeIdentity> ReadRuntime(string python, CancellationToken token)
     {
