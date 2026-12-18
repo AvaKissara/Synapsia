@@ -106,6 +106,8 @@
       <button id="check-target-signature" type="button">Vérifier la source, la cible et le moteur</button>
       <p id="target-signature-status" class="status" role="status" aria-live="polite"></p>
       <button id="download-report" type="button">Télécharger le rapport JSON</button>
+      <button id="download-reject-excerpt" type="button">Télécharger l’extrait des anomalies (CSV)</button>
+      <p class="hint">Extrait limité aux détails conservés dans le rapport, sans valeurs brutes : il peut manquer des anomalies. Une apostrophe protège les cellules à risque de formule ; cet export de consultation ne convient pas à la réimportation.</p>
     </section>
     <p class="footnote">Première étape locale sur données synthétiques. La simulation et la migration ne sont pas encore disponibles.</p>
   </main>
@@ -158,6 +160,29 @@
       if (!currentReport) return;
       const url = URL.createObjectURL(new Blob([JSON.stringify(currentReport, null, 2)], { type: 'application/json' }));
       const link = document.createElement('a'); link.href = url; link.download = `synapsia-simulation-partielle-${currentReport.id}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    // BEGIN REJECT EXCERPT
+    function rejectExcerptCsv(report) {
+      const rows = [['ligne', 'code_motif', 'colonne_source', 'colonne_cible', 'revision', 'portee']];
+      const add = (number, code, source, target) => rows.push([number, code, source || '', target || '', report.revisionId || '', 'extrait_limite']);
+      for (const row of report.values.errors) for (const reason of row.reasons) add(row.logicalNumber, reason.reason, reason.source, reason.target);
+      for (const group of report.key.groups) for (const number of group.logicalNumbers) add(number, 'duplicate_key', '', '');
+      for (const row of report.comparison.examples) if (row.status === 'conflicting') {
+        const targets = row.differingColumns?.length ? row.differingColumns : [''];
+        for (const target of targets) add(row.logicalNumber, 'target_conflict', '', target);
+      }
+      function cell(value) {
+        let text = String(value);
+        if (/^\s*[=+\-@\t\r\n]/u.test(text)) text = "'" + text;
+        return '"' + text.replaceAll('"', '""') + '"';
+      }
+      return '\ufeff' + rows.map(row => row.map(cell).join(',')).join('\r\n') + '\r\n';
+    }
+    // END REJECT EXCERPT
+    document.getElementById('download-reject-excerpt').addEventListener('click', () => {
+      if (!currentReport) return;
+      const url = URL.createObjectURL(new Blob([rejectExcerptCsv(currentReport)], { type: 'text/csv;charset=utf-8' }));
+      const link = document.createElement('a'); link.href = url; link.download = `synapsia-anomalies-extrait-${currentReport.id}.csv`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
     document.getElementById('check-target-signature').addEventListener('click', async event => {
       if (!currentReport) return;

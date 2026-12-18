@@ -1,0 +1,46 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const html = fs.readFileSync(path.join(__dirname, '../../apps/api/Synapsia.Api/wwwroot/index.html'), 'utf8');
+const code = html.split('// BEGIN REJECT EXCERPT')[1].split('// END REJECT EXCERPT')[0];
+const csv = vm.runInNewContext(code + '\nrejectExcerptCsv');
+
+test('extrait les motifs sans valeurs et conserve les chevauchements', () => {
+  const report = {
+    revisionId: 'rev-1',
+    values: { errors: [{ logicalNumber: 2, reasons: [{ reason: 'integer_format', source: 'id', target: 'client_id', value: 'DONNEE_PRIVEE' }] }] },
+    key: { groups: [{ logicalNumbers: [2, 8], count: 100 }] },
+    comparison: { examples: [{ logicalNumber: 9, status: 'conflicting', differingColumns: ['nom', 'mail'] }, { logicalNumber: 10, status: 'absent' }] },
+  };
+  const result = csv(report);
+  assert.ok(result.startsWith('\ufeff"ligne","code_motif"'));
+  assert.match(result, /"2","integer_format","id","client_id","rev-1","extrait_limite"/);
+  assert.match(result, /"2","duplicate_key"/);
+  assert.match(result, /"8","duplicate_key"/);
+  assert.match(result, /"9","target_conflict","","nom"/);
+  assert.match(result, /"9","target_conflict","","mail"/);
+  assert.doesNotMatch(result, /DONNEE_PRIVEE|"10","target_conflict"/);
+  assert.equal(result.split('\r\n').length - 1, 6);
+});
+
+test('protège les cellules de formule et échappe les guillemets', () => {
+  const report = { revisionId: '=rev', values: { errors: [{ logicalNumber: 1, reasons: [
+    { reason: 'format', source: '  =SOMME(1;1)', target: 'a"b' },
+    { reason: 'format', source: '\t@commande', target: '\n+1' },
+  ] }] }, key: { groups: [] }, comparison: { examples: [] } };
+  const result = csv(report);
+  assert.ok(result.includes('"\'  =SOMME(1;1)"'));
+  assert.ok(result.includes('"a""b"'));
+  assert.ok(result.includes('"\'\t@commande"'));
+  assert.ok(result.includes('"\'\n+1"'));
+  assert.ok(result.includes('"\'=rev"'));
+});
+
+test('accepte les anciens constats sans liste de colonnes divergentes', () => {
+  const report = { revisionId: null, values: { errors: [] }, key: { groups: [] },
+    comparison: { examples: [{ logicalNumber: 3, status: 'conflicting' }] } };
+  assert.match(csv(report), /"3","target_conflict","","","","extrait_limite"/);
+});
