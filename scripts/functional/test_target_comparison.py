@@ -26,7 +26,8 @@ def request(base, method, path, body=None, headers=None):
         with urllib.request.urlopen(req, timeout=30) as response:
             return response.status, json.loads(response.read())
     except urllib.error.HTTPError as error:
-        return error.code, json.loads(error.read())
+        content = error.read()
+        return error.code, json.loads(content) if content else None
 
 
 def main():
