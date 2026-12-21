@@ -165,7 +165,7 @@ def main():
             revision_data = {'sourceId': source['id'], 'sourceSha256': source['sha256'], 'schema': 'public', 'table': 'compare_fixture',
                              'columns': ['id', 'name'], 'rejectThreshold': 4}
             revision_status, revision = request(base, 'POST', '/api/local/revisions', json.dumps(revision_data).encode(), {'Content-Type': 'application/json'})
-            if revision_status != 201 or revision['status'] != 'draft' or revision['source']['sha256'] != source['sha256']:
+            if revision_status != 201 or revision['status'] != 'draft' or revision['source']['sha256'] != source['sha256'] or not all(revision.get('runtime', {}).get(key) for key in ('implementation', 'python', 'unicode')):
                 raise RuntimeError(f'Création de la révision refusée ou incorrecte : HTTP {revision_status}, {revision}')
             revision_path = '/api/local/revisions/' + revision['id']
             revision_status, fetched_revision = request(base, 'GET', revision_path)
@@ -180,13 +180,22 @@ def main():
             statuses = {item['code']: item['status'] for item in coverage['controls']}
             if (coverage['version'] != 1 or coverage['approvalEligibility'] != 'not_established'
                     or statuses.get('source_integrity') != 'performed' or statuses.get('revision') != 'performed'
-                    or statuses.get('engine') != 'performed' or statuses.get('runtime') != 'not_applicable'
+                    or statuses.get('engine') != 'performed' or statuses.get('runtime') != 'performed'
                     or statuses.get('values_and_keys') != 'partial' or statuses.get('target_comparison') != 'partial'
                     or statuses.get('constraints') != 'not_established' or statuses.get('execution_preconditions') != 'not_established'):
                 raise RuntimeError('Périmètre des contrôles du rapport lié incorrect')
             unlinked_statuses = {item['code']: item['status'] for item in report['controlCoverage']['controls']}
             if unlinked_statuses.get('revision') != 'not_established' or unlinked_statuses.get('engine') != 'not_established':
                 raise RuntimeError('Rapport sans révision présenté comme lié')
+            revision_file = Path(temp) / 'revisions' / revision['id'].replace('-', '') / 'revision.json'
+            revised = json.loads(revision_file.read_text(encoding='utf-8'))
+            revised['runtime'] = None
+            revision_file.write_text(json.dumps(revised), encoding='utf-8')
+            missing_status, missing_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(linked).encode(), {'Content-Type': 'application/json'})
+            if missing_status != 409 or missing_response.get('error') != 'revision_runtime_missing':
+                raise RuntimeError('Ancienne révision sans version Python acceptée sans transformation')
+            revision_file.write_text(json.dumps(revision), encoding='utf-8')
+            print('OK Runtime enregistré même sans transformation ; ancienne révision non vérifiable refusée')
             print('OK Contrôles effectués, partiels et non établis distingués ; approbation non établie')
             linked['rejectThreshold'] = 3
             mismatch_status, mismatch = request(base, 'POST', '/api/local/target/check-values', json.dumps(linked).encode(), {'Content-Type': 'application/json'})
@@ -212,8 +221,17 @@ def main():
             expect_signature('unchanged')
             expect_preconditions('intact', 'unchanged', 'no_change_detected')
             check_status, check_response = request(base, 'POST', preconditions_path)
-            if check_status != 200 or check_response['engine'] != 'unchanged' or check_response['runtime'] != 'not_required' or check_response['rejections'] != 'intact' or check_response['privileges'] != 'unchanged':
+            if check_status != 200 or check_response['engine'] != 'unchanged' or check_response['runtime'] != 'unchanged' or check_response['rejections'] != 'intact' or check_response['privileges'] != 'unchanged':
                 raise RuntimeError('Moteur non reconnu sur le rapport lié')
+            linked_report_file = Path(temp) / 'reports' / linked_response['report']['id'].replace('-', '') / 'report.json'
+            original_report_bytes = linked_report_file.read_bytes()
+            legacy_runtime_report = json.loads(original_report_bytes)
+            legacy_runtime_report['runtime'] = None
+            linked_report_file.write_text(json.dumps(legacy_runtime_report), encoding='utf-8')
+            check_status, check_response = request(base, 'POST', preconditions_path)
+            if check_status != 200 or check_response['runtime'] != 'not_available' or check_response['overall'] != 'new_report_required':
+                raise RuntimeError('Ancien rapport sans runtime considéré vérifiable')
+            linked_report_file.write_bytes(original_report_bytes)
             for grant_sql, revoke_sql in [
                 ('GRANT INSERT (name) ON public.compare_fixture TO compare_reader', 'REVOKE INSERT (name) ON public.compare_fixture FROM compare_reader'),
                 ('GRANT INSERT ON public.compare_fixture TO compare_reader', 'REVOKE INSERT ON public.compare_fixture FROM compare_reader'),

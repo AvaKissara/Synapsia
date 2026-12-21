@@ -650,10 +650,19 @@ class RevisionCreationTests(unittest.TestCase):
                 self.assertEqual(status, 201, body)
                 revision = json.loads(body)
                 self.assertEqual(revision['status'], 'draft')
+                self.assertTrue(all(revision['runtime'].get(key) for key in ('implementation', 'python', 'unicode')))
                 self.assertNotIn(b'synthetic_password', body)
                 status, body = self.request('GET', '/api/local/revisions/' + revision['id'])
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(body), revision)
+                revision_file = Path(temp) / 'revisions' / revision['id'].replace('-', '') / 'revision.json'
+                legacy_revision = dict(revision)
+                legacy_revision['runtime'] = None
+                revision_file.write_text(json.dumps(legacy_revision), encoding='utf-8')
+                same = {'sourceId': source['id'], 'schema': 'public', 'table': 'clients', 'columns': ['id', 'name'], 'rejectThreshold': 0, 'createReport': True, 'revisionId': revision['id']}
+                status, body = self.request('POST', '/api/local/target/check-values', json.dumps(same).encode(), headers)
+                self.assertEqual((status, json.loads(body)['error']), (409, 'revision_runtime_missing'))
+                revision_file.write_text(json.dumps(revision), encoding='utf-8')
                 changed = {'sourceId': source['id'], 'schema': 'public', 'table': 'clients', 'columns': ['id', ''], 'rejectThreshold': 0, 'createReport': True, 'revisionId': revision['id']}
                 status, body = self.request('POST', '/api/local/target/check-values', json.dumps(changed).encode(), headers)
                 self.assertEqual(status, 409, body)

@@ -56,7 +56,7 @@ public static class LocalRevisions
                     var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(file, http.RequestAborted));
                     if (file.Length != source.SizeBytes || !string.Equals(hash, source.Sha256, StringComparison.OrdinalIgnoreCase)) return Results.Conflict(new { error = "source_integrity_failed" });
                 }
-                var runtime = NeedsRuntime(transforms) ? await ReadRuntime(app.Configuration["CsvImport:Python"] ?? "python3", http.RequestAborted) : null;
+                var runtime = await ReadRuntime(app.Configuration["CsvImport:Python"] ?? "python3", http.RequestAborted);
                 var engine = await ReadEngine(app.Configuration["CsvImport:Python"] ?? "python3", Path.Combine(Path.GetDirectoryName(inspector)!, "csv_value_check.py"), http.RequestAborted);
                 var revision = new Revision(Guid.NewGuid(), 1, DateTimeOffset.UtcNow, "draft", new RevisionSource(source.Id, source.Sha256, source.Delimiter, count),
                     new RevisionTarget(request.Schema, request.Table, targetIdentity), new RevisionConfiguration(request.Columns, request.RejectThreshold, conversions, transforms), runtime, engine);
@@ -143,8 +143,6 @@ public static class LocalRevisions
             if (result[index] is not ("none" or "trim" or "empty_to_null" or "trim_empty_to_null" or "lower" or "upper" or "trim_lower" or "trim_upper") || (columns[index].Length == 0 && result[index] != "none")) return null;
         return result;
     }
-
-    public static bool NeedsRuntime(string[] transforms) => transforms.Any(value => value is "trim" or "trim_empty_to_null" or "lower" or "upper" or "trim_lower" or "trim_upper");
 
     public static async Task<EngineIdentity> ReadEngine(string python, string script, CancellationToken token)
     {

@@ -279,12 +279,6 @@ public static class LocalCsvImport
                             var currentRuntime = await LocalRevisions.ReadRuntime(python, http.RequestAborted);
                             runtimeStatus = recordedRuntime == currentRuntime ? "unchanged" : "changed";
                         }
-                        else if (report.TryGetProperty("configuration", out var configuration) && configuration.TryGetProperty("transforms", out var transformJson) && transformJson.ValueKind == JsonValueKind.Array)
-                        {
-                            var recordedTransforms = transformJson.EnumerateArray().Select(value => value.GetString() ?? "").ToArray();
-                            var recordedColumns = configuration.GetProperty("columns").EnumerateArray().Select(value => value.GetString() ?? "").ToArray();
-                            runtimeStatus = LocalRevisions.NormalizeTransforms(recordedColumns, recordedTransforms) is null || LocalRevisions.NeedsRuntime(recordedTransforms) ? "not_available" : "not_required";
-                        }
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or System.ComponentModel.Win32Exception)
                     {
@@ -294,7 +288,7 @@ public static class LocalCsvImport
                     }
                 }
                 var refreshRequired = sourceStatus is "changed" or "missing" || targetStatus is "changed" or "not_available" or "unsupported_version" || privilegeStatus is "changed" or "not_available" || engineStatus is "changed" or "not_available" || runtimeStatus is "changed" or "not_available" || rejectionsStatus is "changed" or "missing" or "not_available" or "unsupported_version";
-                var overall = refreshRequired ? "new_report_required" : sourceStatus == "intact" && targetStatus == "unchanged" && privilegeStatus == "unchanged" && engineStatus == "unchanged" && rejectionsStatus == "intact" && runtimeStatus is "unchanged" or "not_required" ? "no_change_detected" : "inconclusive";
+                var overall = refreshRequired ? "new_report_required" : sourceStatus == "intact" && targetStatus == "unchanged" && privilegeStatus == "unchanged" && engineStatus == "unchanged" && rejectionsStatus == "intact" && runtimeStatus == "unchanged" ? "no_change_detected" : "inconclusive";
                 return Results.Ok(new { source = sourceStatus, target = targetStatus, privileges = privilegeStatus, engine = engineStatus, runtime = runtimeStatus, rejections = rejectionsStatus, overall, checkedAtUtc = DateTimeOffset.UtcNow });
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or KeyNotFoundException or IOException or UnauthorizedAccessException)
@@ -349,7 +343,7 @@ public static class LocalCsvImport
                         || !LocalRevisions.NormalizeConversions(revision.Configuration.Columns, revision.Configuration.Conversions)!.SequenceEqual(conversions, StringComparer.Ordinal)
                         || !LocalRevisions.NormalizeTransforms(revision.Configuration.Columns, revision.Configuration.Transforms)!.SequenceEqual(transforms, StringComparer.Ordinal))
                         return Results.Conflict(new { error = "revision_mismatch" });
-                    if (LocalRevisions.NeedsRuntime(transforms) && revision.Runtime is null)
+                    if (revision.Runtime is null)
                         return Results.Conflict(new { error = "revision_runtime_missing" });
                     expectedRuntime = revision.Runtime;
                     if (revision.Engine is null) return Results.Conflict(new { error = "revision_engine_missing" });
@@ -462,7 +456,7 @@ public static class LocalCsvImport
                                 rejectionThreshold = new { limit = request.RejectThreshold.Value, detectedDistinct = rejected, sourceRejected = sourceRejects, targetConflicts = comparison.Conflicting, exceeded },
                                 rejectionDetails = new { version = 1, count = rejectionDetails.Count, rejectedRows = rejected, sha256 = rejectionDigest },
                                 findings = ClassifyFindings(comparison, result.RootElement, exceeded),
-                                controlCoverage = BuildControlCoverage(request.RevisionId is not null, expectedEngine is not null, expectedRuntime is not null, LocalRevisions.NeedsRuntime(transforms)),
+                                controlCoverage = BuildControlCoverage(request.RevisionId is not null, expectedEngine is not null, expectedRuntime is not null),
                                 limitations = new[] { "integer_and_decimal_conversion_feasibility_only", "date_iso_boolean_literals_only", "text_nul_and_varchar_length_only", "primary_key_integer_or_c_text_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
                             };
                             var reportsRoot = Path.Combine(root, "reports");
@@ -766,14 +760,14 @@ public static class LocalCsvImport
         return new TargetChecks(select.Value, insert, rowSecurity, rowSecurityActive, checks, foreignKeys, unique, triggers, rules, partition, missing, defaults, generated, noInsert, standaloneUniqueIndexes);
     }
 
-    private static object BuildControlCoverage(bool linkedRevision, bool engineRecorded, bool runtimeRecorded, bool runtimeRequired)
+    private static object BuildControlCoverage(bool linkedRevision, bool engineRecorded, bool runtimeRecorded)
     {
         var controls = new List<ControlCoverage>
         {
             new("source_integrity", "Source et lecture", "performed", "Empreinte de la source vérifiée et fichier lu pour les contrôles de cette simulation."),
             new("revision", "Révision associée", linkedRevision ? "performed" : "not_established", linkedRevision ? "La configuration correspond à la révision indiquée." : "Ce rapport n'est pas lié à une révision enregistrée."),
             new("engine", "Fichiers du moteur Python", engineRecorded ? "performed" : "not_established", engineRecorded ? "Empreintes des fichiers vérifiées pour cette simulation." : "Empreintes non associées à une révision pour ce rapport."),
-            new("runtime", "Versions Python et Unicode", runtimeRequired ? (runtimeRecorded ? "performed" : "not_established") : "not_applicable", runtimeRequired ? (runtimeRecorded ? "Versions contrôlées pour les transformations concernées." : "Versions nécessaires non établies.") : "Aucune des transformations choisies ne nécessite ce contrôle dans cette version."),
+            new("runtime", "Versions Python et Unicode", runtimeRecorded ? "performed" : "not_established", runtimeRecorded ? "Versions contrôlées pour la lecture et les règles de simulation." : "Versions nécessaires non établies."),
             new("values_and_keys", "Valeurs, clés et doublons", "partial", "Contrôles effectués pour les types et règles pris en charge ; les autres règles et types ne sont pas qualifiés."),
             new("target_comparison", "Comparaison avec la cible", "partial", "Lecture ponctuelle des colonnes mappées, limitée à la visibilité du compte et aux clés prises en charge."),
             new("rejects_and_threshold", "Rejets constatés et seuil", "partial", "Détails et seuil établis pour les seuls contrôles effectués ; d'autres rejets peuvent apparaître."),
