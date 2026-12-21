@@ -103,6 +103,8 @@
         <label for="target-table">Table cible (schéma et nom)</label>
         <input id="target-table" type="text" maxlength="255" placeholder="ex. public.clients" style="width:100%;padding:11px;border:1px solid #c5d5d3;border-radius:8px" required>
         <datalist id="target-columns"></datalist>
+        <button id="suggest-mapping" type="button">Mapper les noms identiques</button>
+        <p class="hint">Complète uniquement les champs vides dont le nom correspond exactement à une colonne cible disponible. Vérifiez les correspondances et les conversions.</p>
         <div class="table-wrap" style="margin-top:18px"><table><thead><tr><th scope="col">Colonne source</th><th scope="col">Colonne cible</th><th scope="col">Traitement du texte</th><th scope="col">Conversion explicite</th></tr></thead><tbody id="mapping-rows"></tbody></table></div>
         <p class="hint">Laissez vide pour ne pas mapper une colonne source. Chaque colonne cible doit être renseignée au plus une fois.</p>
         <p class="hint">Pour une date, sélectionnez AAAA-MM-JJ ; pour un booléen, true/false ; pour un décimal, choisissez le point ou la virgule. Les autres formats ne sont pas encore pris en charge.</p>
@@ -460,6 +462,18 @@
       return { problems, warnings };
     }
     // END MAPPING CHECK
+    // BEGIN MAPPING SUGGESTIONS
+    function suggestMappings(headers, columns, targets) {
+      const available = new Set(targets.filter(column => !column.generated && column.name === column.name.trim()).map(column => column.name));
+      const used = new Set(columns.map(name => name.trim()).filter(Boolean));
+      return columns.map((value, index) => {
+        const name = headers[index];
+        if (value.trim() || !name || name !== name.trim() || !available.has(name) || used.has(name)) return value;
+        used.add(name);
+        return name;
+      });
+    }
+    // END MAPPING SUGGESTIONS
     const mappingForm = document.getElementById('mapping-form'), mappingRows = document.getElementById('mapping-rows'), mappingStatus = document.getElementById('mapping-status');
     const tableSelect = document.getElementById('discovered-tables'), keySelect = document.getElementById('comparison-key'), targetStatus = document.getElementById('target-status'), columnOptions = document.getElementById('target-columns');
     const revisionStatus = document.getElementById('revision-status');
@@ -549,6 +563,18 @@
       catch (_) { mappingStatus.textContent = 'Impossible d’enregistrer le brouillon dans ce navigateur.'; }
     });
     mappingForm.addEventListener('input', () => { invalidateRevisionIfChanged(); clearReport(); document.getElementById('mapping-check-result').replaceChildren(); document.getElementById('value-check-result').replaceChildren(); });
+    document.getElementById('suggest-mapping').addEventListener('click', () => {
+      if (!activeSource || tableSelect.value === '') { mappingStatus.className = 'status error'; mappingStatus.textContent = 'Chargez et sélectionnez une table avant de proposer des correspondances.'; return; }
+      const table = discoveredTables[Number(tableSelect.value)];
+      if (document.getElementById('target-table').value.trim() !== table.schema + '.' + table.name) { mappingStatus.className = 'status error'; mappingStatus.textContent = 'Sélectionnez à nouveau la table cible avant de proposer des correspondances.'; return; }
+      const inputs = Array.from(mappingRows.querySelectorAll('input'));
+      const before = inputs.map(input => input.value);
+      const suggested = suggestMappings(activeSource.inspection.headers, before, table.columns);
+      let count = 0;
+      inputs.forEach((input, index) => { if (input.value !== suggested[index]) { input.value = suggested[index]; count++; } });
+      if (count) mappingForm.dispatchEvent(new Event('input', { bubbles: true }));
+      mappingStatus.className = 'status'; mappingStatus.textContent = `${count} correspondance(s) ajoutée(s). Vérifiez le mapping et les conversions avant de créer une révision.`;
+    });
     document.getElementById('create-revision').addEventListener('click', async event => {
       if (!activeSource || tableSelect.value === '') { revisionStatus.className = 'status error'; revisionStatus.textContent = 'Chargez et sélectionnez une table avant de créer une révision.'; return; }
       const source = activeSource, table = discoveredTables[Number(tableSelect.value)], selectedIndex = tableSelect.value;

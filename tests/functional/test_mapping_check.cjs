@@ -6,10 +6,24 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '../../apps/api/Synapsia.Api/wwwroot/index.html'), 'utf8');
 const code = html.split('// BEGIN MAPPING CHECK')[1].split('// END MAPPING CHECK')[0];
 const check = vm.runInNewContext(code + '\ncheckMapping', { conversionLabel: value => value });
+const suggestionCode = html.split('// BEGIN MAPPING SUGGESTIONS')[1].split('// END MAPPING SUGGESTIONS')[0];
+const suggest = vm.runInNewContext(suggestionCode + '\nsuggestMappings');
 const table = { columns: [
   { name: 'client_id', type: 'bigint', nullable: false, generated: false, hasDefault: false },
   { name: 'name', type: 'text', nullable: false, generated: false, hasDefault: false },
 ] };
+
+test('suggestions exactes sans écraser un mapping ou réutiliser une cible', () => {
+  const targets = [{name: 'id'}, {name: 'name'}, {name: 'other'}, {name: 'generated', generated: true}];
+  const result = suggest(['id', 'name', 'other', 'generated', 'Name'], ['', '', 'name', '', ''], targets);
+  assert.deepEqual(Array.from(result), ['id', '', 'name', '', '']);
+});
+
+test('suggestions sans normalisation ni ambiguïté et sans doublon', () => {
+  const targets = [{name: 'clé'}, {name: ' id'}, {name: 'id'}];
+  const result = suggest(['cle\u0301', ' id', 'id', 'id'], ['', '', '', ''], targets);
+  assert.deepEqual(Array.from(result), ['', '', 'id', '']);
+});
 
 test('mapping valide sur les colonnes connues', () => {
   const result = check(table, ['client_id', 'name', '']);

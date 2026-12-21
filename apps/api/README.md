@@ -12,6 +12,8 @@ Ouvrir `http://127.0.0.1:5080/`, choisir un fichier CSV synthétique et son sép
 
 Cette première tranche accepte UTF-8 avec BOM facultatif, virgule ou point-virgule et en-tête obligatoire ; elle applique les limites du MVP et vérifie la structure de l'ensemble du fichier. Elle utilise Python et les règles du lecteur expérimental `scripts/experimental/spike03_csv_candidate.py`. Les versions sont créées dans `.local/sources/`, sans point d'API de remplacement ; une nouvelle importation crée une nouvelle référence. Le stockage local et ses métadonnées ne sont pas protégés contre une modification hostile, et la durabilité après panne système n'est pas qualifiée. Un brouillon de mapping est conservé dans le navigateur ; aucun projet, révision, simulation ou écriture cible n'est encore créé. Utiliser uniquement des données synthétiques en local.
 
+Le bouton **Mapper les noms identiques**, après sélection de la table, complète les colonnes cibles vides lorsque leur nom correspond exactement à celui de la source. Il conserve les choix déjà saisis, ignore les colonnes générées et évite de réutiliser une même cible. Les traitements et conversions ne sont pas modifiés ; il faut vérifier le mapping avant de créer une révision.
+
 ### Découvrir la cible PostgreSQL synthétique
 
 Pour rendre accessible depuis l'hôte la cible expérimentale existante uniquement sur la boucle locale :
