@@ -560,6 +560,7 @@ class LocalImportTests(unittest.TestCase):
         result = json.loads(body)
         self.assertEqual((result['source'], result['target'], result['overall']), ('intact', 'not_available', 'new_report_required'))
         self.assertEqual((result['engine'], result['runtime']), ('not_available', 'not_available'))
+        self.assertEqual(result['privileges'], 'not_available')
         self.assertEqual(result['rejections'], 'not_available')
         detail_path = report_dir / 'rejections.json'
         detail_bytes = b'[]'

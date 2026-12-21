@@ -263,6 +263,7 @@ public static class LocalCsvImport
                 if (report.GetProperty("id").GetGuid() != id) return Results.Conflict(new { error = "report_unavailable" });
                 var sourceStatus = await CheckReportSource(root, report, http.RequestAborted);
                 var targetStatus = await CheckTarget(report, app.Configuration["LocalTarget:ConnectionString"], http.RequestAborted);
+                var privilegeStatus = await CheckReportPrivileges(report, app.Configuration["LocalTarget:ConnectionString"], http.RequestAborted);
                 var (rejectionsStatus, _) = await ReadRejectionDetails(report, Path.GetDirectoryName(path)!, http.RequestAborted);
                 var engineStatus = "not_available"; var runtimeStatus = "not_available";
                 if (report.TryGetProperty("engine", out var engineJson) && engineJson.ValueKind == JsonValueKind.Object)
@@ -292,9 +293,9 @@ public static class LocalCsvImport
                         else runtimeStatus = "unavailable";
                     }
                 }
-                var refreshRequired = sourceStatus is "changed" or "missing" || targetStatus is "changed" or "not_available" or "unsupported_version" || engineStatus is "changed" or "not_available" || runtimeStatus is "changed" or "not_available" || rejectionsStatus is "changed" or "missing" or "not_available" or "unsupported_version";
-                var overall = refreshRequired ? "new_report_required" : sourceStatus == "intact" && targetStatus == "unchanged" && engineStatus == "unchanged" && rejectionsStatus == "intact" && runtimeStatus is "unchanged" or "not_required" ? "no_change_detected" : "inconclusive";
-                return Results.Ok(new { source = sourceStatus, target = targetStatus, engine = engineStatus, runtime = runtimeStatus, rejections = rejectionsStatus, overall, checkedAtUtc = DateTimeOffset.UtcNow });
+                var refreshRequired = sourceStatus is "changed" or "missing" || targetStatus is "changed" or "not_available" or "unsupported_version" || privilegeStatus is "changed" or "not_available" || engineStatus is "changed" or "not_available" || runtimeStatus is "changed" or "not_available" || rejectionsStatus is "changed" or "missing" or "not_available" or "unsupported_version";
+                var overall = refreshRequired ? "new_report_required" : sourceStatus == "intact" && targetStatus == "unchanged" && privilegeStatus == "unchanged" && engineStatus == "unchanged" && rejectionsStatus == "intact" && runtimeStatus is "unchanged" or "not_required" ? "no_change_detected" : "inconclusive";
+                return Results.Ok(new { source = sourceStatus, target = targetStatus, privileges = privilegeStatus, engine = engineStatus, runtime = runtimeStatus, rejections = rejectionsStatus, overall, checkedAtUtc = DateTimeOffset.UtcNow });
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or KeyNotFoundException or IOException or UnauthorizedAccessException)
             {
@@ -542,6 +543,52 @@ public static class LocalCsvImport
         {
             return "connection_unavailable";
         }
+    }
+
+    private static async Task<string> CheckReportPrivileges(JsonElement report, string? connectionString, CancellationToken token)
+    {
+        if (!report.TryGetProperty("targetChecks", out var checks) || checks.ValueKind != JsonValueKind.Object
+            || !report.TryGetProperty("mapping", out var mapping) || mapping.ValueKind != JsonValueKind.Array) return "not_available";
+        try
+        {
+            var targets = mapping.EnumerateArray().Select(item => item.GetProperty("target").GetString() ?? "").ToArray();
+            if (targets.Length is < 1 or > 50 || targets.Any(string.IsNullOrEmpty) || targets.Distinct(StringComparer.Ordinal).Count() != targets.Length) return "not_available";
+            var previousSelect = checks.GetProperty("canSelect").GetBoolean();
+            var previousInsert = checks.GetProperty("canInsert").GetBoolean();
+            var previousDenied = checks.GetProperty("mappedColumnsWithoutInsert").EnumerateArray().Select(item => item.GetString() ?? "").ToHashSet(StringComparer.Ordinal);
+            if (previousDenied.Any(name => !targets.Contains(name, StringComparer.Ordinal))) return "not_available";
+            var target = report.GetProperty("target");
+            var schema = target.GetProperty("schema").GetString(); var table = target.GetProperty("table").GetString();
+            if (string.IsNullOrWhiteSpace(schema) || string.IsNullOrWhiteSpace(table)) return "not_available";
+            if (string.IsNullOrWhiteSpace(connectionString)) return "unavailable";
+            await using var connection = new NpgsqlConnection(connectionString);
+            await connection.OpenAsync(token);
+            const string sql = """
+                SELECT pg_catalog.has_schema_privilege(n.oid, 'USAGE'), pg_catalog.has_table_privilege(c.oid, 'SELECT'),
+                       pg_catalog.has_table_privilege(c.oid, 'INSERT'), a.attname,
+                       pg_catalog.has_column_privilege(c.oid, a.attnum, 'INSERT')
+                FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+                WHERE n.nspname = @schema AND c.relname = @table AND c.relkind = 'r'
+                  AND a.attnum > 0 AND NOT a.attisdropped AND a.attname = ANY(@columns)
+                """;
+            await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 10 };
+            command.Parameters.AddWithValue("schema", schema); command.Parameters.AddWithValue("table", table); command.Parameters.AddWithValue("columns", targets);
+            await using var reader = await command.ExecuteReaderAsync(token);
+            var found = new HashSet<string>(StringComparer.Ordinal); var denied = new HashSet<string>(StringComparer.Ordinal);
+            bool? usage = null, select = null, insert = null;
+            while (await reader.ReadAsync(token))
+            {
+                usage = reader.GetBoolean(0); select = reader.GetBoolean(1); insert = reader.GetBoolean(2);
+                var name = reader.GetString(3); found.Add(name); if (!reader.GetBoolean(4)) denied.Add(name);
+            }
+            if (found.Count != targets.Length || usage is null || select is null || insert is null) return "target_unavailable";
+            return usage.Value && select.Value == previousSelect && insert.Value == previousInsert && denied.SetEquals(previousDenied) ? "unchanged" : "changed";
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
+        { return "not_available"; }
+        catch (Exception error) when (error is NpgsqlException or IOException or ArgumentException or TimeoutException)
+        { return "unavailable"; }
     }
 
     private static async Task<string> CheckReportSource(string root, JsonElement report, CancellationToken token)

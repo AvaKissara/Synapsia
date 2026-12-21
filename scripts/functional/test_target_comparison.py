@@ -212,8 +212,20 @@ def main():
             expect_signature('unchanged')
             expect_preconditions('intact', 'unchanged', 'no_change_detected')
             check_status, check_response = request(base, 'POST', preconditions_path)
-            if check_status != 200 or check_response['engine'] != 'unchanged' or check_response['runtime'] != 'not_required' or check_response['rejections'] != 'intact':
+            if check_status != 200 or check_response['engine'] != 'unchanged' or check_response['runtime'] != 'not_required' or check_response['rejections'] != 'intact' or check_response['privileges'] != 'unchanged':
                 raise RuntimeError('Moteur non reconnu sur le rapport lié')
+            for grant_sql, revoke_sql in [
+                ('GRANT INSERT (name) ON public.compare_fixture TO compare_reader', 'REVOKE INSERT (name) ON public.compare_fixture FROM compare_reader'),
+                ('GRANT INSERT ON public.compare_fixture TO compare_reader', 'REVOKE INSERT ON public.compare_fixture FROM compare_reader'),
+            ]:
+                command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c', grant_sql)
+                expect_signature('unchanged')
+                check_status, check_response = request(base, 'POST', preconditions_path)
+                if check_status != 200 or check_response['privileges'] != 'changed' or check_response['overall'] != 'new_report_required':
+                    raise RuntimeError('Changement de droits INSERT non détecté')
+                command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c', revoke_sql)
+                expect_preconditions('intact', 'unchanged', 'no_change_detected')
+            print('OK Changements de droits INSERT par colonne et sur la table détectés')
             linked_details = Path(temp) / 'reports' / linked_response['report']['id'].replace('-', '') / 'rejections.json'
             linked_bytes = linked_details.read_bytes()
             linked_details.write_bytes(b'[]')
@@ -265,6 +277,9 @@ def main():
             command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
                     'REVOKE SELECT ON public.compare_fixture FROM compare_reader')
             expect_signature('target_unavailable')
+            check_status, check_response = request(base, 'POST', preconditions_path)
+            if check_status != 200 or check_response['privileges'] != 'changed' or check_response['overall'] != 'new_report_required':
+                raise RuntimeError('Perte du droit SELECT non détectée dans les préconditions')
             command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
                     'GRANT SELECT ON public.compare_fixture TO compare_reader')
             expect_signature('unchanged')
