@@ -378,27 +378,34 @@ public static class LocalCsvImport
                     expectedEngine = revision.Engine;
                 }
                 var target = new Dictionary<string, (string Type, bool Generated, int PrimaryPosition, bool TextKeyCompatible, bool Nullable)>(StringComparer.Ordinal);
+                string? keyKind = null; long selectedConstraintOid = 0;
                 await using (var connection = new NpgsqlConnection(connectionString))
                 {
                     await connection.OpenAsync(http.RequestAborted);
                     const string query = """
                         SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attgenerated <> '' OR a.attidentity <> '',
-                               COALESCE((SELECT k.position::integer FROM pg_catalog.pg_constraint p
-                                       JOIN pg_catalog.pg_index i ON i.indexrelid = p.conindid
-                                       CROSS JOIN LATERAL pg_catalog.unnest(p.conkey) WITH ORDINALITY AS k(attnum, position)
-                                       WHERE p.conrelid = c.oid AND p.contype = 'p' AND NOT p.condeferrable AND p.convalidated
-                                         AND k.attnum = a.attnum AND i.indisvalid AND i.indisready AND i.indisunique), 0),
-                               EXISTS (SELECT 1 FROM pg_catalog.pg_constraint p
-                                       JOIN pg_catalog.pg_index i ON i.indexrelid = p.conindid
-                                       CROSS JOIN LATERAL pg_catalog.unnest(p.conkey) WITH ORDINALITY AS k(attnum, position)
-                                       JOIN pg_catalog.pg_collation col ON col.oid = i.indcollation[(k.position - 1)::integer]
+                               COALESCE((SELECT k.position::integer FROM pg_catalog.unnest(chosen.conkey) WITH ORDINALITY AS k(attnum, position)
+                                       WHERE k.attnum = a.attnum), 0),
+                               EXISTS (SELECT 1 FROM pg_catalog.unnest(chosen.conkey) WITH ORDINALITY AS k(attnum, position)
+                                       JOIN pg_catalog.pg_collation col ON col.oid = chosen.indcollation[(k.position - 1)::integer]
                                        JOIN pg_catalog.pg_namespace cn ON cn.oid = col.collnamespace
-                                       WHERE p.conrelid = c.oid AND p.contype = 'p' AND NOT p.condeferrable AND p.convalidated
-                                         AND k.attnum = a.attnum AND i.indisvalid AND i.indisready AND i.indisunique
+                                       WHERE k.attnum = a.attnum
                                          AND a.attcollation = col.oid AND cn.nspname = 'pg_catalog' AND col.collname = 'C'
-                                         AND col.collisdeterministic AND pg_catalog.current_setting('server_encoding') = 'UTF8'), NOT a.attnotnull
+                                         AND col.collisdeterministic AND pg_catalog.current_setting('server_encoding') = 'UTF8'), NOT a.attnotnull,
+                               chosen.contype::text, chosen.oid::bigint
                         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+                        LEFT JOIN LATERAL (
+                            SELECT p.oid, p.contype, p.conkey, i.indcollation
+                            FROM pg_catalog.pg_constraint p JOIN pg_catalog.pg_index i ON i.indexrelid = p.conindid
+                            WHERE p.conrelid = c.oid AND p.contype IN ('p', 'u') AND NOT p.condeferrable AND p.convalidated
+                              AND i.indisvalid AND i.indisready AND i.indisunique
+                              AND (p.contype = 'p' OR (NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint pk WHERE pk.conrelid = c.oid AND pk.contype = 'p')
+                                   AND (SELECT count(*) FROM pg_catalog.pg_constraint uq WHERE uq.conrelid = c.oid AND uq.contype = 'u') = 1
+                                   AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(p.conkey) AS k(attnum)
+                                                   JOIN pg_catalog.pg_attribute ka ON ka.attrelid = c.oid AND ka.attnum = k.attnum WHERE NOT ka.attnotnull)))
+                            LIMIT 1
+                        ) chosen ON true
                         WHERE n.nspname = @schema AND c.relname = @table AND c.relkind = 'r'
                           AND a.attnum > 0 AND NOT a.attisdropped
                           AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') AND pg_catalog.has_table_privilege(c.oid, 'SELECT')
@@ -406,7 +413,11 @@ public static class LocalCsvImport
                     await using var command = new NpgsqlCommand(query, connection) { CommandTimeout = 10 };
                     command.Parameters.AddWithValue("schema", request.Schema); command.Parameters.AddWithValue("table", request.Table);
                     await using var reader = await command.ExecuteReaderAsync(http.RequestAborted);
-                    while (await reader.ReadAsync(http.RequestAborted)) target[reader.GetString(0)] = (reader.GetString(1), reader.GetBoolean(2), reader.GetInt32(3), reader.GetBoolean(4), reader.GetBoolean(5));
+                    while (await reader.ReadAsync(http.RequestAborted))
+                    {
+                        target[reader.GetString(0)] = (reader.GetString(1), reader.GetBoolean(2), reader.GetInt32(3), reader.GetBoolean(4), reader.GetBoolean(5));
+                        if (!reader.IsDBNull(6)) { keyKind = reader.GetString(6) == "p" ? "primary" : "unique"; selectedConstraintOid = reader.GetInt64(7); }
+                    }
                 }
                 var mappings = new List<ValueMapping>();
                 for (var index = 0; index < request.Columns.Length; index++)
@@ -452,7 +463,7 @@ public static class LocalCsvImport
                     }
                     if (compareTarget)
                     {
-                        var (comparison, targetRejections, targetObservations) = await CompareTarget(connectionString, request.Schema, request.Table, primary, mappings, result.RootElement, request.CreateReport, http.RequestAborted);
+                        var (comparison, targetRejections, targetObservations) = await CompareTarget(connectionString, request.Schema, request.Table, primary, selectedConstraintOid, mappings, result.RootElement, request.CreateReport, http.RequestAborted);
                         if (request.CreateReport)
                         {
                             var sourceRejects = result.RootElement.GetProperty("keyCheck").GetProperty("sourceRejectedRows").GetInt32();
@@ -490,7 +501,7 @@ public static class LocalCsvImport
                             var report = new {
                                 id = reportId, version = 1, generatedAtUtc = DateTimeOffset.UtcNow, status = "partial", revisionId = request.RevisionId, runtime = expectedRuntime, engine = expectedEngine,
                                 source = new { id = info.Id, sha256 = info.Sha256, delimiter = info.Delimiter, recordCount = result.RootElement.GetProperty("recordCount").GetInt32() },
-                                target = new { schema = request.Schema, table = request.Table, primaryKey = string.Join(" + ", primary), primaryKeys = primary },
+                                target = new { schema = request.Schema, table = request.Table, primaryKey = string.Join(" + ", primary), primaryKeys = primary, keyColumns = primary, keyKind },
                                 configuration = new { columns = request.Columns, rejectThreshold = request.RejectThreshold.Value, conversions, transforms },
                                 mapping = mappings.Select(m => new { source = headers[m.Index], target = m.Name, type = m.Type, conversion = m.Conversion, transform = m.Transform }).ToArray(),
                                 values = new { invalidRows = result.RootElement.GetProperty("invalidRows").GetInt32(), errors = result.RootElement.GetProperty("errors").Clone() },
@@ -500,7 +511,7 @@ public static class LocalCsvImport
                                 observations = new { version = 1, count = observedRows.Length, sha256 = observationDigest },
                                 findings = ClassifyFindings(comparison, result.RootElement, exceeded),
                                 controlCoverage = BuildControlCoverage(request.RevisionId is not null, expectedEngine is not null, expectedRuntime is not null),
-                                limitations = new[] { "integer_and_decimal_conversion_feasibility_only", "date_iso_boolean_literals_only", "text_nul_and_varchar_length_only", "primary_key_integer_or_c_text_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
+                                limitations = new[] { "integer_and_decimal_conversion_feasibility_only", "date_iso_boolean_literals_only", "text_nul_and_varchar_length_only", "comparison_key_integer_or_c_text_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
                             };
                             var reportsRoot = Path.Combine(root, "reports");
                             var staging = Path.Combine(reportsRoot, reportId.ToString("N") + ".pending");
@@ -676,7 +687,7 @@ public static class LocalCsvImport
 
     private static bool IsSupportedValueType(string type) => type is "integer" or "bigint" or "date" or "boolean" || IsTextValueType(type) || IsNumericValueType(type);
 
-    private static async Task<(TargetComparison Comparison, List<RejectionDetail> Rejections, Dictionary<int, string> Observations)> CompareTarget(string connectionString, string schema, string table, string[] keys, List<ValueMapping> mappings, JsonElement result, bool captureSignature, CancellationToken token)
+    private static async Task<(TargetComparison Comparison, List<RejectionDetail> Rejections, Dictionary<int, string> Observations)> CompareTarget(string connectionString, string schema, string table, string[] keys, long selectedConstraintOid, List<ValueMapping> mappings, JsonElement result, bool captureSignature, CancellationToken token)
     {
         var candidates = result.GetProperty("candidates").EnumerateArray().Select(e => e.Clone()).ToArray();
         var keyPositions = keys.Select(key => mappings.FindIndex(mapping => mapping.Name == key)).ToArray();
@@ -699,7 +710,7 @@ public static class LocalCsvImport
         await connection.OpenAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, token);
         await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction)) await readOnly.ExecuteNonQueryAsync(token);
-        var targetChecks = await InspectTarget(connection, transaction, schema, table, mappings, token);
+        var targetChecks = await InspectTarget(connection, transaction, schema, table, selectedConstraintOid, mappings, token);
         var targetSignature = captureSignature ? await TargetSchemaFingerprint.Capture(connection, transaction, schema, table, token) : null;
         if (captureSignature && targetSignature is null) throw new InvalidOperationException("Target signature unavailable");
         await using (var dateStyle = new NpgsqlCommand("SET LOCAL DateStyle TO 'ISO, YMD'", connection, transaction)) await dateStyle.ExecuteNonQueryAsync(token);
@@ -760,14 +771,14 @@ public static class LocalCsvImport
         return (new TargetComparison(candidates.Length, result.GetProperty("recordCount").GetInt32() - candidates.Length, absent, conforming, conflicting, examples, targetChecks, targetSignature), targetRejections, targetObservations);
     }
 
-    private static async Task<TargetChecks> InspectTarget(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema, string table, List<ValueMapping> mappings, CancellationToken token)
+    private static async Task<TargetChecks> InspectTarget(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema, string table, long selectedConstraintOid, List<ValueMapping> mappings, CancellationToken token)
     {
         const string query = """
             SELECT pg_catalog.has_table_privilege(c.oid, 'SELECT'), pg_catalog.has_table_privilege(c.oid, 'INSERT'),
                    c.relrowsecurity, pg_catalog.row_security_active(c.oid), c.relispartition,
                    EXISTS (SELECT 1 FROM pg_catalog.pg_constraint x WHERE x.conrelid = c.oid AND x.contype = 'c'),
                    EXISTS (SELECT 1 FROM pg_catalog.pg_constraint x WHERE x.conrelid = c.oid AND x.contype = 'f'),
-                   EXISTS (SELECT 1 FROM pg_catalog.pg_constraint x WHERE x.conrelid = c.oid AND x.contype = 'u'),
+                   EXISTS (SELECT 1 FROM pg_catalog.pg_constraint x WHERE x.conrelid = c.oid AND x.contype = 'u' AND x.oid::bigint <> @selectedConstraintOid),
                    EXISTS (SELECT 1 FROM pg_catalog.pg_trigger x WHERE x.tgrelid = c.oid AND NOT x.tgisinternal),
                    EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite x WHERE x.ev_class = c.oid AND x.rulename <> '_RETURN'),
                    a.attname, a.attnotnull, a.atthasdef, a.attgenerated <> '' OR a.attidentity <> '',
@@ -783,6 +794,7 @@ public static class LocalCsvImport
             """;
         await using var command = new NpgsqlCommand(query, connection, transaction) { CommandTimeout = 10 };
         command.Parameters.AddWithValue("schema", schema); command.Parameters.AddWithValue("table", table);
+        command.Parameters.AddWithValue("selectedConstraintOid", selectedConstraintOid);
         await using var reader = await command.ExecuteReaderAsync(token);
         bool? select = null; bool insert = false, rowSecurity = false, rowSecurityActive = false, partition = false;
         bool checks = false, foreignKeys = false, unique = false, triggers = false, rules = false, standaloneUniqueIndexes = false;

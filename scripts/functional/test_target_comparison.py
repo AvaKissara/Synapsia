@@ -52,11 +52,19 @@ def main():
             INSERT INTO public.rejections_fixture SELECT n, 'valeur_cible' FROM generate_series(1, 60) AS n;
             CREATE TABLE public.unique_index_fixture (id bigint PRIMARY KEY, name text NOT NULL);
             CREATE UNIQUE INDEX unique_index_expression ON public.unique_index_fixture (lower(name)) WHERE name <> '';
+            CREATE TABLE public.unique_fixture (id bigint NOT NULL UNIQUE, name text NOT NULL);
+            INSERT INTO public.unique_fixture VALUES (1, 'Alice'), (2, 'Autre');
+            CREATE TABLE public.unique_nullable (id bigint UNIQUE, name text NOT NULL);
+            CREATE TABLE public.unique_multiple (id bigint NOT NULL UNIQUE, name text NOT NULL UNIQUE);
+            CREATE TABLE public.unique_deferred (id bigint NOT NULL UNIQUE DEFERRABLE, name text NOT NULL);
+            CREATE TABLE public.unique_index_only (id bigint NOT NULL, name text NOT NULL);
+            CREATE UNIQUE INDEX unique_index_only_idx ON public.unique_index_only (id) WHERE id > 0;
             CREATE ROLE compare_reader LOGIN PASSWORD 'synthetic_reader';
             GRANT USAGE ON SCHEMA public TO compare_reader;
             GRANT SELECT ON public.compare_fixture TO compare_reader;
             GRANT SELECT, INSERT ON public.rejections_fixture TO compare_reader;
             GRANT SELECT, INSERT ON public.unique_index_fixture TO compare_reader;
+            GRANT SELECT, INSERT ON public.unique_fixture, public.unique_nullable, public.unique_multiple, public.unique_deferred, public.unique_index_only TO compare_reader;
             CREATE TABLE public.varchar_fixture (id bigint PRIMARY KEY, label varchar(4) NOT NULL);
             INSERT INTO public.varchar_fixture VALUES (1, 'café');
             GRANT SELECT, INSERT ON public.varchar_fixture TO compare_reader;
@@ -74,11 +82,16 @@ def main():
             GRANT SELECT, INSERT ON public.varchar_key_fixture TO compare_reader;
             CREATE TABLE public.text_key_unsupported (code text COLLATE "POSIX" PRIMARY KEY, label text NOT NULL);
             GRANT SELECT, INSERT ON public.text_key_unsupported TO compare_reader;
+            CREATE TABLE public.unique_text_unsupported (code text COLLATE "POSIX" NOT NULL UNIQUE, label text NOT NULL);
+            GRANT SELECT, INSERT ON public.unique_text_unsupported TO compare_reader;
             CREATE TABLE public.composite_fixture (region text COLLATE "C" NOT NULL, code integer NOT NULL, label text NOT NULL, PRIMARY KEY (code, region));
             INSERT INTO public.composite_fixture VALUES ('FR', 1, 'A'), ('FR', 2, 'ancien'), ('é', 2, 'NFC'), ('é', 2, 'NFD');
             GRANT SELECT, INSERT ON public.composite_fixture TO compare_reader;
             CREATE TABLE public.composite_unsupported (region text COLLATE "POSIX" NOT NULL, code integer NOT NULL, label text NOT NULL, PRIMARY KEY (code, region));
             GRANT SELECT, INSERT ON public.composite_unsupported TO compare_reader;
+            CREATE TABLE public.unique_composite (region text COLLATE "C" NOT NULL, code integer NOT NULL, label text NOT NULL, UNIQUE (code, region));
+            INSERT INTO public.unique_composite SELECT * FROM public.composite_fixture;
+            GRANT SELECT, INSERT ON public.unique_composite TO compare_reader;
             CREATE TABLE public.null_fixture (id bigint PRIMARY KEY, label text);
             INSERT INTO public.null_fixture VALUES (1, NULL), (2, ''), (3, '');
             GRANT SELECT, INSERT ON public.null_fixture TO compare_reader;
@@ -162,6 +175,22 @@ def main():
             if 'Alice' in json.dumps(report) or 'Bob' in json.dumps(report):
                 raise RuntimeError('Le rapport contient des valeurs brutes')
             print('OK Rapport partiel lié à la source, au mapping et aux contrôles')
+            unique_request = {'sourceId': source['id'], 'schema': 'public', 'table': 'unique_fixture',
+                              'columns': ['id', 'name'], 'createReport': True, 'rejectThreshold': 4}
+            unique_status, unique_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(unique_request).encode(), {'Content-Type': 'application/json'})
+            if unique_status != 200:
+                raise RuntimeError(f'Comparaison avec clé UNIQUE refusée : HTTP {unique_status}, {unique_response}')
+            unique_report = unique_response['report']
+            if (unique_report['target']['keyKind'] != 'unique' or unique_report['target']['primaryKeys'] != ['id']
+                    or unique_report['targetChecks']['hasAdditionalUniqueConstraints']
+                    or any(unique_report['comparison'].get(key) != value for key, value in expected.items())):
+                raise RuntimeError('Résultats de la clé UNIQUE incorrects')
+            for table in ('unique_nullable', 'unique_multiple', 'unique_deferred', 'unique_index_only'):
+                unique_request['table'] = table
+                unique_status, unique_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(unique_request).encode(), {'Content-Type': 'application/json'})
+                if unique_status != 422 or unique_response.get('error') != 'unsupported_primary_key':
+                    raise RuntimeError(f'Clé non admissible acceptée : {table}, HTTP {unique_status}')
+            print('OK Clé UNIQUE non nulle sélectionnée ; clés ambiguës, différées, nullables ou index seuls refusés')
             revision_data = {'sourceId': source['id'], 'sourceSha256': source['sha256'], 'schema': 'public', 'table': 'compare_fixture',
                              'columns': ['id', 'name'], 'rejectThreshold': 4}
             revision_status, revision = request(base, 'POST', '/api/local/revisions', json.dumps(revision_data).encode(), {'Content-Type': 'application/json'})
@@ -565,6 +594,10 @@ def main():
             key_status, key_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(key_request).encode(), {'Content-Type': 'application/json'})
             if key_status != 422 or key_response.get('error') != 'unsupported_text_collation':
                 raise RuntimeError('Collation textuelle non compatible acceptée')
+            key_request['table'] = 'unique_text_unsupported'
+            key_status, key_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(key_request).encode(), {'Content-Type': 'application/json'})
+            if key_status != 422 or key_response.get('error') != 'unsupported_text_collation':
+                raise RuntimeError('Collation textuelle UNIQUE non compatible acceptée')
             print('OK Collation de clé non prise en charge refusée')
             composite_csv = 'region;code;label\nFR;001;A\nFR;2;B\nUS;1;C\ndup;3;D\ndup;03;\x00\n;4;Vide\nFR;x;Invalide\né;2;NFC\ne\u0301;2;NFD\n'.encode('utf-8')
             composite_body = (f'--{boundary}\r\nContent-Disposition: form-data; name="delimiter"\r\n\r\n;\r\n'
@@ -589,6 +622,11 @@ def main():
                 raise RuntimeError('Résultats de clé composite incorrects')
             print('OK Clé composite : ordre, doublons et rejets distincts contrôlés')
             print('OK Clé composite : Unicode exact et comparaison typée contrôlés')
+            unique_composite_request = dict(composite_request, table='unique_composite')
+            unique_status, unique_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(unique_composite_request).encode(), {'Content-Type': 'application/json'})
+            if unique_status != 200 or unique_response['report']['target']['keyKind'] != 'unique' or unique_response['report']['target']['primaryKeys'] != ['code', 'region'] or unique_response['report']['key']['duplicateRows'] != 2 or unique_response['report']['comparison']['conforming'] != 3:
+                raise RuntimeError('Clé UNIQUE composite non correctement comparée')
+            print('OK Clé UNIQUE composite : ordre, Unicode et doublons contrôlés')
             missing_component = dict(composite_request, columns=['region', '', 'label'])
             composite_status, composite_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(missing_component).encode(), {'Content-Type': 'application/json'})
             if composite_status != 422 or composite_response.get('error') != 'primary_key_unmapped':
