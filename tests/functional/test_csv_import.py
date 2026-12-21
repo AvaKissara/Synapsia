@@ -624,6 +624,7 @@ class LocalImportTests(unittest.TestCase):
         self.assertEqual(status, 200)
         revision['configuration']['conversions'] = None
         revision['configuration']['transforms'] = None
+        revision['configuration']['key'] = None
         revision['runtime'] = None
         revision['engine'] = None
         self.assertEqual(json.loads(body), revision)
@@ -666,12 +667,14 @@ class RevisionCreationTests(unittest.TestCase):
                 status, body = self.upload(b'id,name\n1,Alice\n')
                 self.assertEqual(status, 201)
                 source = json.loads(body)
-                revision_body = {'sourceId': source['id'], 'sourceSha256': source['sha256'], 'schema': 'public', 'table': 'clients', 'columns': ['id', 'name'], 'rejectThreshold': 0}
+                revision_body = {'sourceId': source['id'], 'sourceSha256': source['sha256'], 'schema': 'public', 'table': 'clients', 'columns': ['id', 'name'], 'rejectThreshold': 0,
+                                 'key': {'name': 'clients_pkey', 'kind': 'primary', 'columns': ['id']}}
                 headers = {'Content-Type': 'application/json'}
                 status, body = self.request('POST', '/api/local/revisions', json.dumps(revision_body).encode(), headers)
                 self.assertEqual(status, 201, body)
                 revision = json.loads(body)
                 self.assertEqual(revision['status'], 'draft')
+                self.assertEqual(revision['configuration']['key'], revision_body['key'])
                 self.assertTrue(all(revision['runtime'].get(key) for key in ('implementation', 'python', 'unicode')))
                 self.assertNotIn(b'synthetic_password', body)
                 status, body = self.request('GET', '/api/local/revisions/' + revision['id'])
@@ -681,11 +684,23 @@ class RevisionCreationTests(unittest.TestCase):
                 legacy_revision = dict(revision)
                 legacy_revision['runtime'] = None
                 revision_file.write_text(json.dumps(legacy_revision), encoding='utf-8')
-                same = {'sourceId': source['id'], 'schema': 'public', 'table': 'clients', 'columns': ['id', 'name'], 'rejectThreshold': 0, 'createReport': True, 'revisionId': revision['id']}
+                same = {'sourceId': source['id'], 'schema': 'public', 'table': 'clients', 'columns': ['id', 'name'], 'rejectThreshold': 0, 'createReport': True, 'revisionId': revision['id'], 'key': revision_body['key']}
                 status, body = self.request('POST', '/api/local/target/check-values', json.dumps(same).encode(), headers)
                 self.assertEqual((status, json.loads(body)['error']), (409, 'revision_runtime_missing'))
                 revision_file.write_text(json.dumps(revision), encoding='utf-8')
-                changed = {'sourceId': source['id'], 'schema': 'public', 'table': 'clients', 'columns': ['id', ''], 'rejectThreshold': 0, 'createReport': True, 'revisionId': revision['id']}
+                altered_key = {**same, 'key': {'name': 'other_key', 'kind': 'unique', 'columns': ['id']}}
+                status, body = self.request('POST', '/api/local/target/check-values', json.dumps(altered_key).encode(), headers)
+                self.assertEqual((status, json.loads(body)['error']), (409, 'revision_mismatch'))
+                legacy_revision = dict(revision)
+                legacy_revision['configuration'] = {**revision['configuration'], 'key': None}
+                revision_file.write_text(json.dumps(legacy_revision), encoding='utf-8')
+                status, body = self.request('POST', '/api/local/target/check-values', json.dumps(same).encode(), headers)
+                self.assertEqual((status, json.loads(body)['error']), (409, 'revision_key_missing'))
+                revision_file.write_text(json.dumps(revision), encoding='utf-8')
+                invalid_revision = {**revision_body, 'key': None}
+                status, body = self.request('POST', '/api/local/revisions', json.dumps(invalid_revision).encode(), headers)
+                self.assertEqual((status, json.loads(body)['error']), (400, 'invalid_revision_key'))
+                changed = {'sourceId': source['id'], 'schema': 'public', 'table': 'clients', 'columns': ['id', ''], 'rejectThreshold': 0, 'createReport': True, 'revisionId': revision['id'], 'key': revision_body['key']}
                 status, body = self.request('POST', '/api/local/target/check-values', json.dumps(changed).encode(), headers)
                 self.assertEqual(status, 409, body)
                 self.assertEqual(json.loads(body)['error'], 'revision_mismatch')
@@ -693,7 +708,7 @@ class RevisionCreationTests(unittest.TestCase):
                 status, body = self.request('POST', '/api/local/revisions', json.dumps(revision_body).encode(), headers)
                 self.assertEqual(status, 201, body)
                 converted_revision = json.loads(body)
-                changed = {'sourceId': source['id'], 'schema': 'public', 'table': 'clients', 'columns': ['id', 'name'], 'rejectThreshold': 0, 'createReport': True, 'revisionId': converted_revision['id'], 'conversions': ['none', 'none']}
+                changed = {'sourceId': source['id'], 'schema': 'public', 'table': 'clients', 'columns': ['id', 'name'], 'rejectThreshold': 0, 'createReport': True, 'revisionId': converted_revision['id'], 'conversions': ['none', 'none'], 'key': revision_body['key']}
                 status, body = self.request('POST', '/api/local/target/check-values', json.dumps(changed).encode(), headers)
                 self.assertEqual(status, 409, body)
                 self.assertEqual(json.loads(body)['error'], 'revision_mismatch')
@@ -705,7 +720,7 @@ class RevisionCreationTests(unittest.TestCase):
                 status, body = self.request('POST', '/api/local/revisions', json.dumps(revision_body).encode(), headers)
                 self.assertEqual(status, 201, body)
                 trimmed_revision = json.loads(body)
-                changed = {'sourceId': source['id'], 'schema': 'public', 'table': 'clients', 'columns': ['id', 'name'], 'rejectThreshold': 0, 'createReport': True, 'revisionId': trimmed_revision['id'], 'conversions': ['none', 'date_yyyy_mm_dd'], 'transforms': ['none', 'none']}
+                changed = {'sourceId': source['id'], 'schema': 'public', 'table': 'clients', 'columns': ['id', 'name'], 'rejectThreshold': 0, 'createReport': True, 'revisionId': trimmed_revision['id'], 'conversions': ['none', 'date_yyyy_mm_dd'], 'transforms': ['none', 'none'], 'key': revision_body['key']}
                 status, body = self.request('POST', '/api/local/target/check-values', json.dumps(changed).encode(), headers)
                 self.assertEqual(status, 409, body)
                 self.assertEqual(json.loads(body)['error'], 'revision_mismatch')

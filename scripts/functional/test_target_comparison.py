@@ -20,6 +20,10 @@ def command(*args):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
 
 
+def primary_key(table, *columns):
+    return {'name': table + '_pkey', 'kind': 'primary', 'columns': list(columns)}
+
+
 def request(base, method, path, body=None, headers=None):
     req = urllib.request.Request(base + path, data=body, method=method, headers=headers or {})
     try:
@@ -54,8 +58,9 @@ def main():
             CREATE UNIQUE INDEX unique_index_expression ON public.unique_index_fixture (lower(name)) WHERE name <> '';
             CREATE TABLE public.unique_fixture (id bigint NOT NULL UNIQUE, name text NOT NULL);
             INSERT INTO public.unique_fixture VALUES (1, 'Alice'), (2, 'Autre');
+            CREATE TABLE public.unique_with_primary (id bigint PRIMARY KEY, name text COLLATE "C" NOT NULL UNIQUE);
             CREATE TABLE public.unique_nullable (id bigint UNIQUE, name text NOT NULL);
-            CREATE TABLE public.unique_multiple (id bigint NOT NULL UNIQUE, name text NOT NULL UNIQUE);
+            CREATE TABLE public.unique_multiple (id bigint NOT NULL UNIQUE, name text COLLATE "C" NOT NULL UNIQUE);
             CREATE TABLE public.unique_deferred (id bigint NOT NULL UNIQUE DEFERRABLE, name text NOT NULL);
             CREATE TABLE public.unique_index_only (id bigint NOT NULL, name text NOT NULL);
             CREATE UNIQUE INDEX unique_index_only_idx ON public.unique_index_only (id) WHERE id > 0;
@@ -64,7 +69,7 @@ def main():
             GRANT SELECT ON public.compare_fixture TO compare_reader;
             GRANT SELECT, INSERT ON public.rejections_fixture TO compare_reader;
             GRANT SELECT, INSERT ON public.unique_index_fixture TO compare_reader;
-            GRANT SELECT, INSERT ON public.unique_fixture, public.unique_nullable, public.unique_multiple, public.unique_deferred, public.unique_index_only TO compare_reader;
+            GRANT SELECT, INSERT ON public.unique_fixture, public.unique_with_primary, public.unique_nullable, public.unique_multiple, public.unique_deferred, public.unique_index_only TO compare_reader;
             CREATE TABLE public.varchar_fixture (id bigint PRIMARY KEY, label varchar(4) NOT NULL);
             INSERT INTO public.varchar_fixture VALUES (1, 'café');
             GRANT SELECT, INSERT ON public.varchar_fixture TO compare_reader;
@@ -138,6 +143,18 @@ def main():
             status, source = request(base, 'POST', '/api/local/sources', body, {'Content-Type': 'multipart/form-data; boundary=' + boundary})
             if status != 201:
                 raise RuntimeError(f'Import refusé : HTTP {status}, {source}')
+            discovery_status, discovery = request(base, 'GET', '/api/local/target/tables')
+            if discovery_status != 200:
+                raise RuntimeError(f'Découverte des clés refusée : HTTP {discovery_status}')
+            multiple_table = next(item for item in discovery['tables'] if item['schema'] == 'public' and item['name'] == 'unique_multiple')
+            multiple_keys = {item['name']: item for item in multiple_table['keys']}
+            if (not multiple_keys['unique_multiple_id_key']['admissible'] or not multiple_keys['unique_multiple_name_key']['admissible']
+                    or multiple_keys['unique_multiple_id_key']['columns'] != ['id'] or multiple_keys['unique_multiple_name_key']['columns'] != ['name']):
+                raise RuntimeError('Clés UNIQUE multiples mal découvertes')
+            nullable_table = next(item for item in discovery['tables'] if item['schema'] == 'public' and item['name'] == 'unique_nullable')
+            if nullable_table['keys'][0]['admissible']:
+                raise RuntimeError('Clé nullable proposée comme admissible')
+            print('OK Découverte des clés explicites et exclusion des clés non admissibles')
             payload = json.dumps({'sourceId': source['id'], 'schema': 'public', 'table': 'compare_fixture',
                                   'columns': ['id', 'name'], 'compareTarget': True}).encode()
             status, response = request(base, 'POST', '/api/local/target/check-values', payload, {'Content-Type': 'application/json'})
@@ -191,8 +208,44 @@ def main():
                 if unique_status != 422 or unique_response.get('error') != 'unsupported_primary_key':
                     raise RuntimeError(f'Clé non admissible acceptée : {table}, HTTP {unique_status}')
             print('OK Clé UNIQUE non nulle sélectionnée ; clés ambiguës, différées, nullables ou index seuls refusés')
+            name_key = {'name': 'unique_multiple_name_key', 'kind': 'unique', 'columns': ['name']}
+            multiple_revision_request = {'sourceId': source['id'], 'sourceSha256': source['sha256'], 'schema': 'public', 'table': 'unique_multiple',
+                                         'columns': ['id', 'name'], 'rejectThreshold': 1, 'key': name_key}
+            multiple_status, multiple_revision = request(base, 'POST', '/api/local/revisions', json.dumps(multiple_revision_request).encode(), {'Content-Type': 'application/json'})
+            if multiple_status != 201 or multiple_revision['configuration']['key'] != name_key:
+                raise RuntimeError('Clé sélectionnée non conservée dans la révision')
+            multiple_check = {'sourceId': source['id'], 'schema': 'public', 'table': 'unique_multiple', 'columns': ['id', 'name'],
+                              'createReport': True, 'rejectThreshold': 1, 'revisionId': multiple_revision['id'], 'key': name_key}
+            multiple_status, multiple_result = request(base, 'POST', '/api/local/target/check-values', json.dumps(multiple_check).encode(), {'Content-Type': 'application/json'})
+            if (multiple_status != 200 or multiple_result['report']['configuration']['key'] != name_key
+                    or multiple_result['report']['target']['keyColumns'] != ['name'] or not multiple_result['report']['targetChecks']['hasAdditionalUniqueConstraints']):
+                raise RuntimeError('Clé UNIQUE choisie non utilisée dans le rapport')
+            multiple_check['key'] = {'name': 'unique_multiple_id_key', 'kind': 'unique', 'columns': ['id']}
+            multiple_status, multiple_result = request(base, 'POST', '/api/local/target/check-values', json.dumps(multiple_check).encode(), {'Content-Type': 'application/json'})
+            if multiple_status != 409 or multiple_result.get('error') != 'revision_mismatch':
+                raise RuntimeError('Changement de clé accepté dans la révision')
+            multiple_check['key'] = name_key
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    'ALTER TABLE public.unique_multiple DROP CONSTRAINT unique_multiple_name_key')
+            multiple_status, multiple_result = request(base, 'POST', '/api/local/target/check-values', json.dumps(multiple_check).encode(), {'Content-Type': 'application/json'})
+            if multiple_status != 422 or multiple_result.get('error') != 'selected_key_unavailable':
+                raise RuntimeError('Clé supprimée ou remplacée non refusée')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    'ALTER TABLE public.unique_multiple ADD CONSTRAINT unique_multiple_name_key UNIQUE (id)')
+            multiple_status, multiple_result = request(base, 'POST', '/api/local/target/check-values', json.dumps(multiple_check).encode(), {'Content-Type': 'application/json'})
+            if multiple_status != 422 or multiple_result.get('error') != 'selected_key_unavailable':
+                raise RuntimeError('Clé redéfinie sous le même nom non refusée')
+            print('OK Clé choisie figée ; changement ou suppression refusés')
+            alternate_key = {'name': 'unique_with_primary_name_key', 'kind': 'unique', 'columns': ['name']}
+            alternate_check = {'sourceId': source['id'], 'schema': 'public', 'table': 'unique_with_primary', 'columns': ['id', 'name'],
+                               'createReport': True, 'rejectThreshold': 1, 'key': alternate_key}
+            alternate_status, alternate_result = request(base, 'POST', '/api/local/target/check-values', json.dumps(alternate_check).encode(), {'Content-Type': 'application/json'})
+            if (alternate_status != 200 or alternate_result['report']['target']['keyColumns'] != ['name']
+                    or not alternate_result['report']['targetChecks']['hasAdditionalUniqueConstraints']):
+                raise RuntimeError('Clé UNIQUE alternative à la clé primaire non reconnue')
+            print('OK Clé UNIQUE choisie en présence d’une clé primaire ; contrainte supplémentaire signalée')
             revision_data = {'sourceId': source['id'], 'sourceSha256': source['sha256'], 'schema': 'public', 'table': 'compare_fixture',
-                             'columns': ['id', 'name'], 'rejectThreshold': 4}
+                             'columns': ['id', 'name'], 'rejectThreshold': 4, 'key': primary_key('compare_fixture', 'id')}
             revision_status, revision = request(base, 'POST', '/api/local/revisions', json.dumps(revision_data).encode(), {'Content-Type': 'application/json'})
             if revision_status != 201 or revision['status'] != 'draft' or revision['source']['sha256'] != source['sha256'] or not all(revision.get('runtime', {}).get(key) for key in ('implementation', 'python', 'unicode')):
                 raise RuntimeError(f'Création de la révision refusée ou incorrecte : HTTP {revision_status}, {revision}')
@@ -201,7 +254,7 @@ def main():
             if revision_status != 200 or fetched_revision != revision or 'synthetic_reader' in json.dumps(revision):
                 raise RuntimeError('Révision persistée incorrecte ou données de connexion exposées')
             linked = {'sourceId': source['id'], 'schema': 'public', 'table': 'compare_fixture', 'columns': ['id', 'name'],
-                      'createReport': True, 'rejectThreshold': 4, 'revisionId': revision['id']}
+                      'createReport': True, 'rejectThreshold': 4, 'revisionId': revision['id'], 'key': revision_data['key']}
             linked_status, linked_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(linked).encode(), {'Content-Type': 'application/json'})
             if linked_status != 200 or linked_response['report']['revisionId'] != revision['id']:
                 raise RuntimeError('Rapport non associé à la révision demandée')
@@ -367,7 +420,7 @@ def main():
                     'GRANT SELECT ON public.compare_fixture TO compare_reader')
             expect_signature('unchanged')
             print('OK Perte du droit de lecture signalée comme cible inaccessible')
-            if report['configuration'] != {'columns': ['id', 'name'], 'rejectThreshold': 4, 'conversions': ['none', 'none'], 'transforms': ['none', 'none']}:
+            if report['configuration'] != {'columns': ['id', 'name'], 'rejectThreshold': 4, 'conversions': ['none', 'none'], 'transforms': ['none', 'none'], 'key': None}:
                 raise RuntimeError('Configuration du rapport incorrecte')
             status, restored = request(base, 'GET', '/api/local/reports/' + report['id'])
             if status != 200 or restored != report:
@@ -477,12 +530,12 @@ def main():
             if typed_status != 201:
                 raise RuntimeError(f'Import typé refusé : HTTP {typed_status}, {typed_source}')
             typed_revision_request = {'sourceId': typed_source['id'], 'sourceSha256': typed_source['sha256'], 'schema': 'public', 'table': 'typed_fixture',
-                                      'columns': ['id', 'day', 'active'], 'conversions': ['none', 'date_yyyy_mm_dd', 'bool_true_false'], 'rejectThreshold': 7}
+                                      'columns': ['id', 'day', 'active'], 'conversions': ['none', 'date_yyyy_mm_dd', 'bool_true_false'], 'rejectThreshold': 7, 'key': primary_key('typed_fixture', 'id')}
             typed_status, typed_revision = request(base, 'POST', '/api/local/revisions', json.dumps(typed_revision_request).encode(), {'Content-Type': 'application/json'})
             if typed_status != 201 or typed_revision['configuration']['conversions'] != typed_revision_request['conversions']:
                 raise RuntimeError(f'Révision typée refusée : HTTP {typed_status}, {typed_revision}')
             typed_check = {'sourceId': typed_source['id'], 'schema': 'public', 'table': 'typed_fixture', 'columns': ['id', 'day', 'active'],
-                           'conversions': ['none', 'date_yyyy_mm_dd', 'bool_true_false'], 'revisionId': typed_revision['id'], 'createReport': True, 'rejectThreshold': 7}
+                           'conversions': ['none', 'date_yyyy_mm_dd', 'bool_true_false'], 'revisionId': typed_revision['id'], 'createReport': True, 'rejectThreshold': 7, 'key': typed_revision_request['key']}
             typed_status, typed_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(typed_check).encode(), {'Content-Type': 'application/json'})
             if typed_status != 200:
                 raise RuntimeError(f'Rapport typé refusé : HTTP {typed_status}, {typed_response}')
@@ -535,12 +588,12 @@ def main():
             if numeric_status != 201:
                 raise RuntimeError(f'Import décimal refusé : HTTP {numeric_status}, {numeric_source}')
             numeric_revision_request = {'sourceId': numeric_source['id'], 'sourceSha256': numeric_source['sha256'], 'schema': 'public', 'table': 'numeric_fixture',
-                                        'columns': ['id', 'amount'], 'conversions': ['none', 'decimal_comma'], 'rejectThreshold': 7}
+                                        'columns': ['id', 'amount'], 'conversions': ['none', 'decimal_comma'], 'rejectThreshold': 7, 'key': primary_key('numeric_fixture', 'id')}
             numeric_status, numeric_revision = request(base, 'POST', '/api/local/revisions', json.dumps(numeric_revision_request).encode(), {'Content-Type': 'application/json'})
             if numeric_status != 201 or numeric_revision['configuration']['conversions'] != numeric_revision_request['conversions']:
                 raise RuntimeError(f'Révision décimale refusée : HTTP {numeric_status}, {numeric_revision}')
             numeric_check = {'sourceId': numeric_source['id'], 'schema': 'public', 'table': 'numeric_fixture', 'columns': ['id', 'amount'],
-                             'conversions': ['none', 'decimal_comma'], 'revisionId': numeric_revision['id'], 'createReport': True, 'rejectThreshold': 7}
+                             'conversions': ['none', 'decimal_comma'], 'revisionId': numeric_revision['id'], 'createReport': True, 'rejectThreshold': 7, 'key': numeric_revision_request['key']}
             numeric_status, numeric_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(numeric_check).encode(), {'Content-Type': 'application/json'})
             if numeric_status != 200:
                 raise RuntimeError(f'Rapport décimal refusé : HTTP {numeric_status}, {numeric_response}')
@@ -663,11 +716,11 @@ def main():
                 raise RuntimeError('Aperçu de valeurs accepté dans un rapport')
             print('OK Aperçu explicite avant et après transformation, avec erreurs et sans rapport')
             trim_revision_data = {'sourceId': trim_source['id'], 'sourceSha256': trim_source['sha256'], 'schema': 'public', 'table': 'compare_fixture',
-                                  'columns': ['id', 'name'], 'rejectThreshold': 4, 'transforms': ['trim', 'trim']}
+                                  'columns': ['id', 'name'], 'rejectThreshold': 4, 'transforms': ['trim', 'trim'], 'key': primary_key('compare_fixture', 'id')}
             trim_status, trim_revision = request(base, 'POST', '/api/local/revisions', json.dumps(trim_revision_data).encode(), {'Content-Type': 'application/json'})
             if trim_status != 201 or trim_revision['configuration']['transforms'] != ['trim', 'trim']:
                 raise RuntimeError('Révision avec trim non enregistrée')
-            trim_check.update({'transforms': ['trim', 'trim'], 'revisionId': trim_revision['id'], 'createReport': True, 'rejectThreshold': 4})
+            trim_check.update({'transforms': ['trim', 'trim'], 'revisionId': trim_revision['id'], 'createReport': True, 'rejectThreshold': 4, 'key': trim_revision_data['key']})
             trim_status, trim_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(trim_check).encode(), {'Content-Type': 'application/json'})
             if trim_status != 200:
                 raise RuntimeError(f'Contrôle avec trim refusé : HTTP {trim_status}, {trim_response}')
@@ -700,15 +753,15 @@ def main():
             if null_status != 200 or null_result['comparison']['examples'][2]['differingColumns'] != ['label']:
                 raise RuntimeError('Comparaison après trim puis NULL incorrecte')
             null_revision_request = {'sourceId': null_source['id'], 'sourceSha256': null_source['sha256'], 'schema': 'public', 'table': 'null_fixture',
-                                     'columns': ['id', 'label'], 'transforms': ['none', 'trim_empty_to_null'], 'rejectThreshold': 4}
+                                     'columns': ['id', 'label'], 'transforms': ['none', 'trim_empty_to_null'], 'rejectThreshold': 4, 'key': primary_key('null_fixture', 'id')}
             null_status, null_revision = request(base, 'POST', '/api/local/revisions', json.dumps(null_revision_request).encode(), {'Content-Type': 'application/json'})
             if null_status != 201 or null_revision['configuration']['transforms'] != ['none', 'trim_empty_to_null']:
                 raise RuntimeError('Révision avec transformation NULL non enregistrée')
-            null_check.update({'compareTarget': False, 'createReport': True, 'rejectThreshold': 4, 'revisionId': null_revision['id']})
+            null_check.update({'compareTarget': False, 'createReport': True, 'rejectThreshold': 4, 'revisionId': null_revision['id'], 'key': null_revision_request['key']})
             null_status, null_report = request(base, 'POST', '/api/local/target/check-values', json.dumps(null_check).encode(), {'Content-Type': 'application/json'})
             if null_status != 200 or null_report['report']['configuration']['transforms'] != ['none', 'trim_empty_to_null']:
                 raise RuntimeError('Rapport avec transformation NULL incorrect')
-            null_check.update({'compareTarget': True, 'createReport': False, 'revisionId': None})
+            null_check.update({'compareTarget': True, 'createReport': False, 'revisionId': None, 'key': None})
             null_check['transforms'] = ['empty_to_null', 'none']
             null_status, null_result = request(base, 'POST', '/api/local/target/check-values', json.dumps(null_check).encode(), {'Content-Type': 'application/json'})
             if null_status != 422 or null_result.get('error') != 'null_transform_incompatible':
@@ -726,12 +779,12 @@ def main():
             if case_status != 201:
                 raise RuntimeError('Import du scénario de casse refusé')
             case_revision_data = {'sourceId': case_source['id'], 'sourceSha256': case_source['sha256'], 'schema': 'public', 'table': 'text_key_fixture',
-                                  'columns': ['code', 'label'], 'transforms': ['trim_lower', 'none'], 'rejectThreshold': 2}
+                                  'columns': ['code', 'label'], 'transforms': ['trim_lower', 'none'], 'rejectThreshold': 2, 'key': primary_key('text_key_fixture', 'code')}
             case_status, case_revision = request(base, 'POST', '/api/local/revisions', json.dumps(case_revision_data).encode(), {'Content-Type': 'application/json'})
             if case_status != 201 or not all(case_revision.get('runtime', {}).get(key) for key in ('implementation', 'python', 'unicode')) or not all(len(value) == 64 for value in case_revision['engine'].values()):
                 raise RuntimeError('Révision avec casse refusée')
             case_check = {'sourceId': case_source['id'], 'schema': 'public', 'table': 'text_key_fixture', 'columns': ['code', 'label'],
-                          'transforms': ['trim_lower', 'none'], 'createReport': True, 'rejectThreshold': 2, 'revisionId': case_revision['id']}
+                          'transforms': ['trim_lower', 'none'], 'createReport': True, 'rejectThreshold': 2, 'revisionId': case_revision['id'], 'key': case_revision_data['key']}
             case_status, case_result = request(base, 'POST', '/api/local/target/check-values', json.dumps(case_check).encode(), {'Content-Type': 'application/json'})
             if case_status != 200:
                 raise RuntimeError(f'Simulation avec casse refusée : HTTP {case_status}, {case_result}')

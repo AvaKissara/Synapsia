@@ -11,10 +11,11 @@ public static class LocalRevisions
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private sealed record SourceInfo(Guid Id, string Sha256, long SizeBytes, string Delimiter, JsonElement Inspection);
-    private sealed record CreateRequest(Guid SourceId, string SourceSha256, string Schema, string Table, string[] Columns, int RejectThreshold, string[]? Conversions = null, string[]? Transforms = null);
+    private sealed record CreateRequest(Guid SourceId, string SourceSha256, string Schema, string Table, string[] Columns, int RejectThreshold, string[]? Conversions = null, string[]? Transforms = null, KeySelection? Key = null);
     public sealed record RevisionSource(Guid Id, string Sha256, string Delimiter, int RecordCount);
     public sealed record RevisionTarget(string Schema, string Table, string ConnectionIdentity);
-    public sealed record RevisionConfiguration(string[] Columns, int RejectThreshold, string[]? Conversions = null, string[]? Transforms = null);
+    public sealed record KeySelection(string Name, string Kind, string[] Columns);
+    public sealed record RevisionConfiguration(string[] Columns, int RejectThreshold, string[]? Conversions = null, string[]? Transforms = null, KeySelection? Key = null);
     public sealed record RuntimeIdentity(string Implementation, string Python, string Unicode);
     public sealed record EngineIdentity(string ValueCheck, string CsvInspect, string CsvCandidate, string NumericCandidate);
     public sealed record Revision(Guid Id, int Version, DateTimeOffset CreatedAtUtc, string Status, RevisionSource Source, RevisionTarget Target, RevisionConfiguration Configuration, RuntimeIdentity? Runtime = null, EngineIdentity? Engine = null);
@@ -37,6 +38,7 @@ public static class LocalRevisions
             var conversions = NormalizeConversions(request.Columns, request.Conversions);
             var transforms = NormalizeTransforms(request.Columns, request.Transforms);
             if (conversions is null || transforms is null) return Results.BadRequest(new { error = "invalid_revision" });
+            if (!ValidKey(request.Key, request.Columns)) return Results.BadRequest(new { error = "invalid_revision_key" });
             var targetIdentity = ConnectionIdentity(app.Configuration["LocalTarget:ConnectionString"]);
             if (targetIdentity is null) return Results.Json(new { error = "target_not_configured" }, statusCode: 503);
             var directory = Path.Combine(root, request.SourceId.ToString("N"));
@@ -59,7 +61,7 @@ public static class LocalRevisions
                 var runtime = await ReadRuntime(app.Configuration["CsvImport:Python"] ?? "python3", http.RequestAborted);
                 var engine = await ReadEngine(app.Configuration["CsvImport:Python"] ?? "python3", Path.Combine(Path.GetDirectoryName(inspector)!, "csv_value_check.py"), http.RequestAborted);
                 var revision = new Revision(Guid.NewGuid(), 1, DateTimeOffset.UtcNow, "draft", new RevisionSource(source.Id, source.Sha256, source.Delimiter, count),
-                    new RevisionTarget(request.Schema, request.Table, targetIdentity), new RevisionConfiguration(request.Columns, request.RejectThreshold, conversions, transforms), runtime, engine);
+                    new RevisionTarget(request.Schema, request.Table, targetIdentity), new RevisionConfiguration(request.Columns, request.RejectThreshold, conversions, transforms, request.Key), runtime, engine);
                 var revisions = Path.Combine(root, "revisions"); var staging = Path.Combine(revisions, revision.Id.ToString("N") + ".pending"); var final = Path.Combine(revisions, revision.Id.ToString("N"));
                 try
                 {
@@ -121,7 +123,8 @@ public static class LocalRevisions
             || revision.Configuration.Columns.Length is < 1 or > 50 || revision.Configuration.Columns.Any(c => c is null || c.Length > 255)
             || revision.Configuration.RejectThreshold < 0 || revision.Configuration.RejectThreshold > revision.Source.RecordCount
             || NormalizeConversions(revision.Configuration.Columns, revision.Configuration.Conversions) is null
-            || NormalizeTransforms(revision.Configuration.Columns, revision.Configuration.Transforms) is null)
+            || NormalizeTransforms(revision.Configuration.Columns, revision.Configuration.Transforms) is null
+            || (revision.Configuration.Key is not null && !ValidKey(revision.Configuration.Key, revision.Configuration.Columns)))
             throw new JsonException("Invalid revision");
         return revision;
     }
@@ -143,6 +146,14 @@ public static class LocalRevisions
             if (result[index] is not ("none" or "trim" or "empty_to_null" or "trim_empty_to_null" or "lower" or "upper" or "trim_lower" or "trim_upper") || (columns[index].Length == 0 && result[index] != "none")) return null;
         return result;
     }
+
+    public static bool ValidKey(KeySelection? key, string[] columns) => key is not null && !string.IsNullOrWhiteSpace(key.Name) && key.Name.Length <= 255
+        && key.Kind is "primary" or "unique" && key.Columns is { Length: >= 1 and <= 32 }
+        && key.Columns.All(name => !string.IsNullOrEmpty(name) && name.Length <= 255 && columns.Contains(name, StringComparer.Ordinal))
+        && key.Columns.Distinct(StringComparer.Ordinal).Count() == key.Columns.Length;
+
+    public static bool SameKey(KeySelection? first, KeySelection? second) => first is not null && second is not null
+        && first.Name == second.Name && first.Kind == second.Kind && first.Columns.SequenceEqual(second.Columns, StringComparer.Ordinal);
 
     public static async Task<EngineIdentity> ReadEngine(string python, string script, CancellationToken token)
     {

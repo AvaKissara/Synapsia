@@ -13,7 +13,7 @@ public static class LocalCsvImport
     private const long MaxFileBytes = 52_428_800;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private sealed record SourceInfo(Guid Id, string Sha256, long SizeBytes, string Delimiter, JsonElement Inspection);
-    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns, bool CompareTarget = false, bool CreateReport = false, int? RejectThreshold = null, Guid? RevisionId = null, string[]? Conversions = null, string[]? Transforms = null, bool Preview = false);
+    private sealed record ValueCheckRequest(Guid SourceId, string Schema, string Table, string[] Columns, bool CompareTarget = false, bool CreateReport = false, int? RejectThreshold = null, Guid? RevisionId = null, string[]? Conversions = null, string[]? Transforms = null, bool Preview = false, LocalRevisions.KeySelection? Key = null);
     private sealed record ValueMapping(int Index, string Name, string Type, string Conversion, string Transform);
     private sealed record TargetChecks(bool CanSelect, bool CanInsert, bool RowSecurityEnabled, bool RowSecurityActive,
         bool HasCheckConstraints, bool HasForeignKeys, bool HasAdditionalUniqueConstraints, bool HasUserTriggers, bool HasRewriteRules, bool IsPartition,
@@ -342,6 +342,7 @@ public static class LocalCsvImport
             var conversions = LocalRevisions.NormalizeConversions(request.Columns, request.Conversions);
             var transforms = LocalRevisions.NormalizeTransforms(request.Columns, request.Transforms);
             if (conversions is null || transforms is null) return Results.BadRequest(new { error = "invalid_mapping" });
+            if (request.Key is not null && !LocalRevisions.ValidKey(request.Key, request.Columns)) return Results.BadRequest(new { error = "invalid_revision_key" });
             var connectionString = app.Configuration["LocalTarget:ConnectionString"];
             if (string.IsNullOrWhiteSpace(connectionString)) return Results.Json(new { error = "target_not_configured" }, statusCode: 503);
             var directory = Path.Combine(root, request.SourceId.ToString("N"));
@@ -363,13 +364,15 @@ public static class LocalCsvImport
                     if (!request.CreateReport || request.RevisionId == Guid.Empty) return Results.BadRequest(new { error = "invalid_revision" });
                     var revision = await LocalRevisions.Load(root, request.RevisionId.Value, http.RequestAborted);
                     if (revision is null) return Results.NotFound(new { error = "revision_not_found" });
+                    if (revision.Configuration.Key is null) return Results.Conflict(new { error = "revision_key_missing" });
                     if (revision.Source.Id != info.Id || !string.Equals(revision.Source.Sha256, info.Sha256, StringComparison.OrdinalIgnoreCase)
                         || revision.Source.Delimiter != info.Delimiter || revision.Source.RecordCount != info.Inspection.GetProperty("recordCount").GetInt32()
                         || revision.Target.Schema != request.Schema || revision.Target.Table != request.Table
                         || !string.Equals(revision.Target.ConnectionIdentity, LocalRevisions.ConnectionIdentity(connectionString), StringComparison.Ordinal)
                         || revision.Configuration.RejectThreshold != request.RejectThreshold || !revision.Configuration.Columns.SequenceEqual(request.Columns, StringComparer.Ordinal)
                         || !LocalRevisions.NormalizeConversions(revision.Configuration.Columns, revision.Configuration.Conversions)!.SequenceEqual(conversions, StringComparer.Ordinal)
-                        || !LocalRevisions.NormalizeTransforms(revision.Configuration.Columns, revision.Configuration.Transforms)!.SequenceEqual(transforms, StringComparer.Ordinal))
+                        || !LocalRevisions.NormalizeTransforms(revision.Configuration.Columns, revision.Configuration.Transforms)!.SequenceEqual(transforms, StringComparer.Ordinal)
+                        || !LocalRevisions.SameKey(revision.Configuration.Key, request.Key))
                         return Results.Conflict(new { error = "revision_mismatch" });
                     if (revision.Runtime is null)
                         return Results.Conflict(new { error = "revision_runtime_missing" });
@@ -400,10 +403,11 @@ public static class LocalCsvImport
                             FROM pg_catalog.pg_constraint p JOIN pg_catalog.pg_index i ON i.indexrelid = p.conindid
                             WHERE p.conrelid = c.oid AND p.contype IN ('p', 'u') AND NOT p.condeferrable AND p.convalidated
                               AND i.indisvalid AND i.indisready AND i.indisunique
-                              AND (p.contype = 'p' OR (NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint pk WHERE pk.conrelid = c.oid AND pk.contype = 'p')
-                                   AND (SELECT count(*) FROM pg_catalog.pg_constraint uq WHERE uq.conrelid = c.oid AND uq.contype = 'u') = 1
-                                   AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(p.conkey) AS k(attnum)
-                                                   JOIN pg_catalog.pg_attribute ka ON ka.attrelid = c.oid AND ka.attnum = k.attnum WHERE NOT ka.attnotnull)))
+                              AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(p.conkey) AS k(attnum)
+                                              JOIN pg_catalog.pg_attribute ka ON ka.attrelid = c.oid AND ka.attnum = k.attnum WHERE NOT ka.attnotnull)
+                              AND ((@keyName IS NOT NULL AND p.conname = @keyName AND p.contype::text = @keyKind)
+                                   OR (@keyName IS NULL AND (p.contype = 'p' OR (NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint pk WHERE pk.conrelid = c.oid AND pk.contype = 'p')
+                                       AND (SELECT count(*) FROM pg_catalog.pg_constraint uq WHERE uq.conrelid = c.oid AND uq.contype = 'u') = 1))))
                             LIMIT 1
                         ) chosen ON true
                         WHERE n.nspname = @schema AND c.relname = @table AND c.relkind = 'r'
@@ -412,6 +416,8 @@ public static class LocalCsvImport
                         """;
                     await using var command = new NpgsqlCommand(query, connection) { CommandTimeout = 10 };
                     command.Parameters.AddWithValue("schema", request.Schema); command.Parameters.AddWithValue("table", request.Table);
+                    command.Parameters.Add("keyName", NpgsqlTypes.NpgsqlDbType.Text).Value = (object?)request.Key?.Name ?? DBNull.Value;
+                    command.Parameters.Add("keyKind", NpgsqlTypes.NpgsqlDbType.Text).Value = request.Key is null ? DBNull.Value : request.Key.Kind == "primary" ? "p" : "u";
                     await using var reader = await command.ExecuteReaderAsync(http.RequestAborted);
                     while (await reader.ReadAsync(http.RequestAborted))
                     {
@@ -435,6 +441,8 @@ public static class LocalCsvImport
                     mappings.Add(new ValueMapping(index, name, column.Type, conversions[index], transforms[index]));
                 }
                 var primary = target.Where(pair => pair.Value.PrimaryPosition > 0).OrderBy(pair => pair.Value.PrimaryPosition).Select(pair => pair.Key).ToArray();
+                if (request.Key is not null && (keyKind != request.Key.Kind || !primary.SequenceEqual(request.Key.Columns, StringComparer.Ordinal)))
+                    return Results.UnprocessableEntity(new { error = "selected_key_unavailable" });
                 var keyIndices = primary.Select(name => Array.IndexOf(request.Columns, name)).ToArray();
                 var keyStatus = primary.Length == 0 || primary.Length > 32 || primary.Any(name => !(target[name].Type is "integer" or "bigint" || IsTextValueType(target[name].Type))) ? "unsupported_primary_key"
                     : primary.Any(name => IsTextValueType(target[name].Type) && !target[name].TextKeyCompatible) ? "unsupported_text_collation"
@@ -502,7 +510,7 @@ public static class LocalCsvImport
                                 id = reportId, version = 1, generatedAtUtc = DateTimeOffset.UtcNow, status = "partial", revisionId = request.RevisionId, runtime = expectedRuntime, engine = expectedEngine,
                                 source = new { id = info.Id, sha256 = info.Sha256, delimiter = info.Delimiter, recordCount = result.RootElement.GetProperty("recordCount").GetInt32() },
                                 target = new { schema = request.Schema, table = request.Table, primaryKey = string.Join(" + ", primary), primaryKeys = primary, keyColumns = primary, keyKind },
-                                configuration = new { columns = request.Columns, rejectThreshold = request.RejectThreshold.Value, conversions, transforms },
+                                configuration = new { columns = request.Columns, rejectThreshold = request.RejectThreshold.Value, conversions, transforms, key = request.Key },
                                 mapping = mappings.Select(m => new { source = headers[m.Index], target = m.Name, type = m.Type, conversion = m.Conversion, transform = m.Transform }).ToArray(),
                                 values = new { invalidRows = result.RootElement.GetProperty("invalidRows").GetInt32(), errors = result.RootElement.GetProperty("errors").Clone() },
                                 key = result.RootElement.GetProperty("keyCheck").Clone(), comparison, targetChecks = comparison.TargetChecks, targetSignature = comparison.TargetSignature,
@@ -778,7 +786,7 @@ public static class LocalCsvImport
                    c.relrowsecurity, pg_catalog.row_security_active(c.oid), c.relispartition,
                    EXISTS (SELECT 1 FROM pg_catalog.pg_constraint x WHERE x.conrelid = c.oid AND x.contype = 'c'),
                    EXISTS (SELECT 1 FROM pg_catalog.pg_constraint x WHERE x.conrelid = c.oid AND x.contype = 'f'),
-                   EXISTS (SELECT 1 FROM pg_catalog.pg_constraint x WHERE x.conrelid = c.oid AND x.contype = 'u' AND x.oid::bigint <> @selectedConstraintOid),
+                   EXISTS (SELECT 1 FROM pg_catalog.pg_constraint x WHERE x.conrelid = c.oid AND x.contype IN ('p', 'u') AND x.oid::bigint <> @selectedConstraintOid),
                    EXISTS (SELECT 1 FROM pg_catalog.pg_trigger x WHERE x.tgrelid = c.oid AND NOT x.tgisinternal),
                    EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite x WHERE x.ev_class = c.oid AND x.rulename <> '_RETURN'),
                    a.attname, a.attnotnull, a.atthasdef, a.attgenerated <> '' OR a.attidentity <> '',
@@ -850,7 +858,7 @@ public static class LocalCsvImport
         foreach (var name in checks.DefaultsToReview) review.Add(new("default_unverified", $"Le défaut de la colonne non mappée « {name} » doit être examiné."));
         foreach (var name in checks.GeneratedToReview) review.Add(new("generation_unverified", $"La génération ou l’identité de « {name} » doit être examinée."));
         if (checks.HasCheckConstraints) review.Add(new("check_constraints_unverified", "Les contraintes CHECK présentes ne sont pas évaluées."));
-        if (checks.HasAdditionalUniqueConstraints) review.Add(new("unique_constraints_unverified", "Les contraintes UNIQUE supplémentaires ne sont pas évaluées."));
+        if (checks.HasAdditionalUniqueConstraints) review.Add(new("unique_constraints_unverified", "Les contraintes d’unicité supplémentaires ne sont pas évaluées."));
         if (checks.HasStandaloneUniqueIndexes) review.Add(new("unique_indexes_unverified", "Des index uniques supplémentaires existent ; leurs effets, y compris les index partiels ou d’expression, ne sont pas évalués."));
         if (checks.RowSecurityEnabled) review.Add(new("row_security_unverified", "La sécurité des lignes et ses effets sur la visibilité et l’insertion doivent être examinés."));
         if (values.GetProperty("invalidRows").GetInt32() > 0) review.Add(new("invalid_values", "Des valeurs sont invalides dans les contrôles effectués."));

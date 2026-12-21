@@ -96,6 +96,9 @@
       <p id="target-status" class="status" role="status" aria-live="polite"></p>
       <label for="discovered-tables">Tables disponibles</label>
       <select id="discovered-tables" disabled><option value="">Sélectionnez une table</option></select>
+      <label for="comparison-key">Clé de comparaison</label>
+      <select id="comparison-key" disabled><option value="">Sélectionnez une clé</option></select>
+      <p class="hint">Choisissez une contrainte primaire ou UNIQUE admissible. Toutes ses colonnes doivent être mappées.</p>
       <form id="mapping-form">
         <label for="target-table">Table cible (schéma et nom)</label>
         <input id="target-table" type="text" maxlength="255" placeholder="ex. public.clients" style="width:100%;padding:11px;border:1px solid #c5d5d3;border-radius:8px" required>
@@ -190,7 +193,7 @@
         report.engine ? 'Empreintes des fichiers du moteur enregistrées dans le rapport JSON.' : 'Empreintes des fichiers du moteur non enregistrées dans ce rapport.',
         `Généré le ${new Date(report.generatedAtUtc).toLocaleString('fr-FR')}.`,
         `Source : ${report.source.id} · SHA-256 : ${report.source.sha256}`,
-        `Cible : ${report.target.schema}.${report.target.table} · clé${report.target.keyKind === 'unique' ? ' UNIQUE' : report.target.keyKind === 'primary' ? ' primaire' : ''} : ${report.target.primaryKey}`,
+        `Cible : ${report.target.schema}.${report.target.table} · clé${report.target.keyKind === 'unique' ? ' UNIQUE' : report.target.keyKind === 'primary' ? ' primaire' : ''}${report.configuration.key ? ` « ${report.configuration.key.name} »` : ''} : ${report.target.primaryKey}`,
         report.targetSignature ? `Empreinte partielle de la cible (v${report.targetSignature.version}) : ${report.targetSignature.sha256}` : 'Ce rapport ancien ne contient pas d’empreinte de cible.',
         `Mapping : ${report.mapping.map(item => `${item.source} → ${item.target} (${item.type}, traitement : ${transformLabel(item.transform)}, conversion ${conversionLabel(item.conversion)})`).join(' ; ')}`,
         `${report.source.recordCount} ligne(s) lue(s) ; ${report.values.invalidRows} ligne(s) avec une valeur invalide dans les contrôles effectués.`,
@@ -282,10 +285,10 @@
         const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
           sourceId: previous.source.id, schema: previous.target.schema, table: previous.target.table,
           columns: config.columns, conversions: config.conversions, transforms: config.transforms,
-          rejectThreshold: config.rejectThreshold, createReport: true, revisionId: previous.revisionId
+          rejectThreshold: config.rejectThreshold, createReport: true, revisionId: previous.revisionId, key: config.key
         }) });
         const data = await response.json();
-        if (!response.ok) throw new Error(({ revision_runtime_missing: 'Version du moteur absente de la révision ; créez une nouvelle révision.', revision_runtime_mismatch: 'Version Python ou Unicode modifiée ; créez une nouvelle révision.', revision_engine_missing: 'Empreintes du moteur absentes de la révision ; créez une nouvelle révision.', revision_engine_mismatch: 'Fichiers du moteur modifiés ; créez une nouvelle révision.', source_integrity_failed: 'Source modifiée ; importez une nouvelle version.', source_unavailable: 'Source indisponible.', revision_not_found: 'Révision indisponible.', revision_mismatch: 'La révision ne correspond plus à la configuration du rapport.', reject_detail_limit_exceeded: 'La limite de détails des rejets est dépassée.' })[data.error] || 'La nouvelle simulation est indisponible ; vérifiez l’accès à la source et à la cible.');
+        if (!response.ok) throw new Error(({ revision_key_missing: 'Clé absente de cette ancienne révision ; créez une nouvelle révision.', selected_key_unavailable: 'La clé enregistrée est absente, modifiée ou non admissible.', revision_runtime_missing: 'Version du moteur absente de la révision ; créez une nouvelle révision.', revision_runtime_mismatch: 'Version Python ou Unicode modifiée ; créez une nouvelle révision.', revision_engine_missing: 'Empreintes du moteur absentes de la révision ; créez une nouvelle révision.', revision_engine_mismatch: 'Fichiers du moteur modifiés ; créez une nouvelle révision.', source_integrity_failed: 'Source modifiée ; importez une nouvelle version.', source_unavailable: 'Source indisponible.', revision_not_found: 'Révision indisponible.', revision_mismatch: 'La révision ne correspond plus à la configuration du rapport.', reject_detail_limit_exceeded: 'La limite de détails des rejets est dépassée.' })[data.error] || 'La nouvelle simulation est indisponible ; vérifiez l’accès à la source et à la cible.');
         if (!currentReport || currentReport.id !== previous.id) { loadReports(); return; }
         const rows = compareReportTotals(previous, data.report);
         showReport(data.report); history.replaceState(null, '', '#rapport-' + data.report.id); loadReports();
@@ -458,19 +461,25 @@
     }
     // END MAPPING CHECK
     const mappingForm = document.getElementById('mapping-form'), mappingRows = document.getElementById('mapping-rows'), mappingStatus = document.getElementById('mapping-status');
-    const tableSelect = document.getElementById('discovered-tables'), targetStatus = document.getElementById('target-status'), columnOptions = document.getElementById('target-columns');
+    const tableSelect = document.getElementById('discovered-tables'), keySelect = document.getElementById('comparison-key'), targetStatus = document.getElementById('target-status'), columnOptions = document.getElementById('target-columns');
     const revisionStatus = document.getElementById('revision-status');
     function currentConversions() { return Array.from(mappingRows.querySelectorAll('select[data-role="conversion"]'), select => select.value); }
     function currentTransforms() { return Array.from(mappingRows.querySelectorAll('select[data-role="transform"]'), select => select.value); }
     function restoreConversions(conversions) { Array.from(mappingRows.querySelectorAll('select[data-role="conversion"]')).forEach((select, index) => { select.value = conversions?.[index] || 'none'; }); }
     function restoreTransforms(transforms) { Array.from(mappingRows.querySelectorAll('select[data-role="transform"]')).forEach((select, index) => { select.value = transforms?.[index] || 'none'; }); }
+    function currentKey() { try { return keySelect.value ? JSON.parse(keySelect.value) : null; } catch (_) { return null; } }
+    function keyValue(key) { return JSON.stringify({ name: key.name, kind: key.kind, columns: key.columns }); }
+    function keyLabel(key) { return `${key.kind === 'primary' ? 'Clé primaire' : 'UNIQUE'} · ${key.name} (${key.columns.join(', ')})`; }
+    function restoreKey(key) { keySelect.replaceChildren(new Option('Sélectionnez une clé', '')); if (key) { const option = new Option(keyLabel(key), keyValue(key)); keySelect.add(option); keySelect.value = option.value; } keySelect.disabled = true; }
+    function showKeys(table, previous) { keySelect.replaceChildren(new Option('Sélectionnez une clé', '')); for (const key of table.keys || []) if (key.admissible) keySelect.add(new Option(keyLabel(key), keyValue(key))); keySelect.disabled = keySelect.options.length === 1; if (previous) keySelect.value = keyValue(previous); if (keySelect.selectedIndex < 0) keySelect.value = ''; }
     function revisionMatches(revision) {
       return !!activeSource && revision.source.id === activeSource.id && revision.source.sha256 === activeSource.sha256
         && document.getElementById('target-table').value.trim() === revision.target.schema + '.' + revision.target.table
         && document.getElementById('reject-threshold').valueAsNumber === revision.configuration.rejectThreshold
         && JSON.stringify(Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim())) === JSON.stringify(revision.configuration.columns)
         && JSON.stringify(currentConversions()) === JSON.stringify(revision.configuration.conversions || revision.configuration.columns.map(() => 'none'))
-        && JSON.stringify(currentTransforms()) === JSON.stringify(revision.configuration.transforms || revision.configuration.columns.map(() => 'none'));
+        && JSON.stringify(currentTransforms()) === JSON.stringify(revision.configuration.transforms || revision.configuration.columns.map(() => 'none'))
+        && JSON.stringify(currentKey()) === JSON.stringify(revision.configuration.key || null);
     }
     function invalidateRevisionIfChanged() {
       if (activeRevision && !revisionMatches(activeRevision)) { activeRevision = null; revisionStatus.textContent = 'Configuration modifiée : créez une nouvelle révision avant de générer un rapport.'; }
@@ -480,7 +489,7 @@
     document.getElementById('discover-target').addEventListener('click', async () => {
       clearReport();
       targetStatus.className = 'status'; targetStatus.textContent = 'Lecture des métadonnées PostgreSQL…';
-      tableSelect.disabled = true; tableSelect.replaceChildren(new Option('Sélectionnez une table', '')); columnOptions.replaceChildren(); discoveredTables = [];
+      tableSelect.disabled = true; keySelect.disabled = true; tableSelect.replaceChildren(new Option('Sélectionnez une table', '')); columnOptions.replaceChildren(); discoveredTables = [];
       try {
         const response = await fetch('/api/local/target/tables'); const result = await response.json();
         if (!response.ok) throw new Error(result.error === 'target_not_configured' ? 'Configurez d’abord la connexion PostgreSQL locale.' : result.error === 'target_schema_too_large' ? 'Trop de colonnes visibles pour cette découverte.' : 'Connexion PostgreSQL indisponible.');
@@ -491,16 +500,19 @@
       } catch (error) { targetStatus.className = 'status error'; targetStatus.textContent = error.message; }
     });
     tableSelect.addEventListener('change', () => {
+      const previousKey = currentKey();
       clearReport();
       document.getElementById('mapping-check-result').replaceChildren();
       document.getElementById('value-check-result').replaceChildren();
-      columnOptions.replaceChildren(); if (tableSelect.value === '') return;
+      columnOptions.replaceChildren(); if (tableSelect.value === '') { restoreKey(null); invalidateRevisionIfChanged(); return; }
       const table = discoveredTables[Number(tableSelect.value)];
       document.getElementById('target-table').value = table.schema + '.' + table.name;
+      showKeys(table, previousKey);
       invalidateRevisionIfChanged();
       table.columns.forEach(column => { const option = document.createElement('option'); option.value = column.name; option.label = `${column.type}${column.nullable ? '' : ' · obligatoire'}${column.generated ? ' · générée ou identité' : ''}`; columnOptions.append(option); });
-      targetStatus.textContent = `${table.columns.length} colonne(s) découvertes. Les contraintes et la compatibilité restent à vérifier.`;
+      targetStatus.textContent = `${table.columns.length} colonne(s) découvertes ; ${(table.keys || []).filter(key => key.admissible).length} clé(s) admissible(s). Les autres contraintes restent à vérifier.`;
     });
+    keySelect.addEventListener('change', () => { invalidateRevisionIfChanged(); clearReport(); document.getElementById('value-check-result').replaceChildren(); });
     function showMapping(info) {
       clearReport();
       activeRevision = null; revisionStatus.textContent = '';
@@ -509,6 +521,7 @@
       document.getElementById('value-check-result').replaceChildren();
       let saved = null;
       try { saved = JSON.parse(localStorage.getItem('synapsia.mapping.v1.' + info.id)); } catch (_) { /* Browser storage is optional. */ }
+      restoreKey(saved?.key || null);
       document.getElementById('target-table').value = typeof saved?.table === 'string' ? saved.table : '';
       const thresholdInput = document.getElementById('reject-threshold'); thresholdInput.max = info.inspection.recordCount;
       thresholdInput.value = Number.isInteger(saved?.rejectThreshold) && saved.rejectThreshold >= 0 && saved.rejectThreshold <= info.inspection.recordCount ? saved.rejectThreshold : 0;
@@ -532,7 +545,7 @@
       const rejectThreshold = document.getElementById('reject-threshold').valueAsNumber, conversions = currentConversions(), transforms = currentTransforms();
       if (columns.some((name, index) => !name && (conversions[index] !== 'none' || transforms[index] !== 'none'))) { mappingStatus.textContent = 'Retirez les traitements des colonnes non mappées.'; return; }
       if (!Number.isInteger(rejectThreshold) || rejectThreshold < 0 || rejectThreshold > activeSource.inspection.recordCount) { mappingStatus.textContent = 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.'; return; }
-      try { localStorage.setItem('synapsia.mapping.v1.' + activeSource.id, JSON.stringify({ table, columns, rejectThreshold, conversions, transforms })); mappingStatus.className = 'status'; mappingStatus.textContent = 'Brouillon enregistré dans ce navigateur. Compatibilité PostgreSQL non vérifiée.'; }
+      try { localStorage.setItem('synapsia.mapping.v1.' + activeSource.id, JSON.stringify({ table, columns, rejectThreshold, conversions, transforms, key: currentKey() })); mappingStatus.className = 'status'; mappingStatus.textContent = 'Brouillon enregistré dans ce navigateur. Compatibilité PostgreSQL non vérifiée.'; }
       catch (_) { mappingStatus.textContent = 'Impossible d’enregistrer le brouillon dans ce navigateur.'; }
     });
     mappingForm.addEventListener('input', () => { invalidateRevisionIfChanged(); clearReport(); document.getElementById('mapping-check-result').replaceChildren(); document.getElementById('value-check-result').replaceChildren(); });
@@ -540,14 +553,16 @@
       if (!activeSource || tableSelect.value === '') { revisionStatus.className = 'status error'; revisionStatus.textContent = 'Chargez et sélectionnez une table avant de créer une révision.'; return; }
       const source = activeSource, table = discoveredTables[Number(tableSelect.value)], selectedIndex = tableSelect.value;
       const tableText = document.getElementById('target-table').value.trim(), columns = Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), conversions = currentConversions(), transforms = currentTransforms(), rejectThreshold = document.getElementById('reject-threshold').valueAsNumber;
+      const key = currentKey();
+      if (!key || keySelect.disabled || !key.columns.every(name => columns.includes(name))) { revisionStatus.className = 'status error'; revisionStatus.textContent = 'Sélectionnez une clé admissible et mappez toutes ses colonnes.'; return; }
       if (tableText !== table.schema + '.' + table.name || !columns.some(Boolean) || columns.some((name, index) => !name && (conversions[index] !== 'none' || transforms[index] !== 'none')) || new Set(columns.filter(Boolean)).size !== columns.filter(Boolean).length || !Number.isInteger(rejectThreshold) || rejectThreshold < 0 || rejectThreshold > source.inspection.recordCount) { revisionStatus.className = 'status error'; revisionStatus.textContent = 'Vérifiez la table sélectionnée, les colonnes, leurs traitements et le seuil.'; return; }
-      const snapshot = JSON.stringify([tableText, columns, rejectThreshold, conversions, transforms]); const button = event.currentTarget; button.disabled = true; revisionStatus.className = 'status'; revisionStatus.textContent = 'Enregistrement de la révision…';
+      const snapshot = JSON.stringify([tableText, columns, rejectThreshold, conversions, transforms, key]); const button = event.currentTarget; button.disabled = true; revisionStatus.className = 'status'; revisionStatus.textContent = 'Enregistrement de la révision…';
       try {
-        const response = await fetch('/api/local/revisions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId: source.id, sourceSha256: source.sha256, schema: table.schema, table: table.name, columns, rejectThreshold, conversions, transforms }) });
+        const response = await fetch('/api/local/revisions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId: source.id, sourceSha256: source.sha256, schema: table.schema, table: table.name, columns, rejectThreshold, conversions, transforms, key }) });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error === 'source_integrity_failed' ? 'La source a changé : importez une nouvelle version.' : 'La révision ne peut pas être enregistrée.');
         loadRevisions();
-        if (!activeSource || activeSource.id !== source.id || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), document.getElementById('reject-threshold').valueAsNumber, currentConversions(), currentTransforms()]) !== snapshot) { revisionStatus.textContent = 'Révision enregistrée, mais la configuration affichée a changé ; retrouvez-la dans la liste.'; return; }
+        if (!activeSource || activeSource.id !== source.id || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), document.getElementById('reject-threshold').valueAsNumber, currentConversions(), currentTransforms(), currentKey()]) !== snapshot) { revisionStatus.textContent = 'Révision enregistrée, mais la configuration affichée a changé ; retrouvez-la dans la liste.'; return; }
         revisionStatus.className = 'status'; activateRevision(data); clearReport(); history.replaceState(null, '', '#revision-' + data.id);
       } catch (error) { revisionStatus.className = 'status error'; revisionStatus.textContent = error.message; }
       finally { button.disabled = false; }
@@ -559,24 +574,29 @@
       if (!activeSource || tableSelect.value === '') { result.textContent = 'Chargez et sélectionnez une table avant la vérification.'; return; }
       const sourceId = activeSource.id, selectedIndex = tableSelect.value, table = discoveredTables[Number(selectedIndex)];
       const tableText = document.getElementById('target-table').value.trim(), columns = Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), conversions = currentConversions(), transforms = currentTransforms();
+      const key = currentKey();
       if (tableText !== table.schema + '.' + table.name) { result.textContent = 'Sélectionnez à nouveau la table cible.'; return; }
+      if (compareTarget && (!key || keySelect.disabled || !key.columns.every(name => columns.includes(name)))) { result.textContent = 'Sélectionnez une clé admissible et mappez toutes ses colonnes.'; return; }
       const rejectThreshold = createReport ? document.getElementById('reject-threshold').valueAsNumber : null;
       if (createReport && (!activeRevision || !revisionMatches(activeRevision))) { result.textContent = 'Créez une révision enregistrée correspondant à cette configuration avant de générer le rapport.'; return; }
       const revisionId = createReport ? activeRevision.id : null;
       if (createReport && (!Number.isInteger(rejectThreshold) || rejectThreshold < 0 || rejectThreshold > activeSource.inspection.recordCount)) { result.textContent = 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.'; return; }
-      const snapshot = JSON.stringify([tableText, columns, rejectThreshold, conversions, transforms]); result.textContent = compareTarget ? 'Comparaison en lecture avec la cible…' : 'Vérification de toutes les lignes…';
+      const snapshot = JSON.stringify([tableText, columns, rejectThreshold, conversions, transforms, key]); result.textContent = compareTarget ? 'Comparaison en lecture avec la cible…' : 'Vérification de toutes les lignes…';
       try {
-        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId, schema: table.schema, table: table.name, columns, compareTarget, createReport, rejectThreshold, revisionId, conversions, transforms, preview }) });
+        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId, schema: table.schema, table: table.name, columns, compareTarget, createReport, rejectThreshold, revisionId, conversions, transforms, preview, key }) });
         const data = await response.json();
         if (!response.ok && data.error === 'null_transform_incompatible') throw new Error('« Vide → NULL » exige une colonne texte autorisant NULL.');
         if (!response.ok && data.error === 'case_transform_incompatible') throw new Error('Le changement de casse exige une colonne texte.');
         if (!response.ok && data.error === 'revision_runtime_missing') throw new Error('Cette ancienne révision ne contient pas la version du moteur. Créez une nouvelle révision avant de générer un rapport.');
+        if (!response.ok && data.error === 'revision_key_missing') throw new Error('Cette ancienne révision ne contient pas de clé figée. Créez une nouvelle révision.');
+        if (!response.ok && data.error === 'selected_key_unavailable') throw new Error('La clé choisie est absente, modifiée ou non admissible. Rechargez les tables et créez une nouvelle révision.');
+        if (!response.ok && data.error === 'invalid_revision_key') throw new Error('Mappez toutes les colonnes de la clé sélectionnée.');
         if (!response.ok && data.error === 'revision_runtime_mismatch') throw new Error('La version du moteur Python ou Unicode a changé depuis cette révision. Créez une nouvelle révision et relancez la simulation.');
         if (!response.ok && data.error === 'revision_engine_missing') throw new Error('Cette ancienne révision ne contient pas les empreintes du moteur. Créez une nouvelle révision avant de générer un rapport.');
         if (!response.ok && data.error === 'revision_engine_mismatch') throw new Error('Les fichiers du moteur ont changé depuis cette révision. Créez une nouvelle révision et relancez la simulation.');
         if (!response.ok && data.error === 'reject_detail_limit_exceeded') throw new Error('Le nombre ou la taille des motifs dépasse la limite de cette version ; aucun rapport complet des rejets n’a été enregistré.');
         if (!response.ok) throw new Error(data.error === 'mapping_type_unavailable' ? 'Ce contrôle accepte text, varchar(n), integer, bigint, date, boolean et numeric(p,s) dans les limites prises en charge.' : data.error === 'mapping_conversion_mismatch' ? 'Choisissez une conversion explicite compatible avec chaque colonne date, boolean ou numeric ; laissez « Aucune » pour les autres types.' : data.error === 'source_integrity_failed' ? 'La source a été modifiée : importez une nouvelle version.' : data.error === 'revision_mismatch' ? 'La révision ne correspond plus à la source, à la cible ou à la configuration. Créez une nouvelle révision.' : data.error === 'revision_not_found' ? 'La révision enregistrée est introuvable.' : data.error === 'invalid_mapping' ? 'Vérifiez les colonnes mappées, leurs conversions et leurs doublons.' : data.error === 'invalid_reject_threshold' ? 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.' : data.error === 'primary_key_unmapped' ? 'Toutes les colonnes de la clé de comparaison doivent être mappées.' : data.error === 'unsupported_text_collation' ? 'Chaque composante textuelle exige la collation PostgreSQL C déterministe sur la colonne et son index, ainsi qu’une base UTF-8.' : data.error === 'unsupported_primary_key' ? 'La comparaison nécessite une clé primaire ou une unique contrainte UNIQUE admissible, non différée et non nulle.' : 'La vérification est indisponible.');
-        if (!activeSource || activeSource.id !== sourceId || (createReport && (!activeRevision || activeRevision.id !== revisionId)) || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), createReport ? document.getElementById('reject-threshold').valueAsNumber : null, currentConversions(), currentTransforms()]) !== snapshot) { result.textContent = 'La révision, le mapping ou le seuil a changé ; relancez la vérification.'; return; }
+        if (!activeSource || activeSource.id !== sourceId || (createReport && (!activeRevision || activeRevision.id !== revisionId)) || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), createReport ? document.getElementById('reject-threshold').valueAsNumber : null, currentConversions(), currentTransforms(), currentKey()]) !== snapshot) { result.textContent = 'La révision, le mapping ou le seuil a changé ; relancez la vérification.'; return; }
         result.replaceChildren();
         if (preview) {
           const note = document.createElement('p'); note.className = 'hint'; note.textContent = 'Aperçu des 10 premières lignes au maximum, sans écriture. Les doublons et les contraintes de la cible ne sont pas représentés ; lancez les contrôles complets.'; result.append(note);
@@ -704,6 +724,7 @@
             Array.from(mappingRows.querySelectorAll('input')).forEach((input, index) => { input.value = report.configuration.columns[index]; });
             restoreConversions(report.configuration.conversions);
             restoreTransforms(report.configuration.transforms);
+            restoreKey(report.configuration.key);
             document.getElementById('reject-threshold').value = report.configuration.rejectThreshold;
             if (revision && revision.id === report.revisionId && revisionMatches(revision)) activateRevision(revision);
             else if (report.revisionId) revisionStatus.textContent = 'Révision associée indisponible ou différente : créez une nouvelle révision avant un nouveau rapport.';
@@ -720,6 +741,7 @@
           Array.from(mappingRows.querySelectorAll('input')).forEach((input, index) => { input.value = revision.configuration.columns[index]; });
           restoreConversions(revision.configuration.conversions);
           restoreTransforms(revision.configuration.transforms);
+          restoreKey(revision.configuration.key);
           document.getElementById('reject-threshold').value = revision.configuration.rejectThreshold;
           if (!revisionMatches(revision)) throw new Error('La configuration de la révision est incorrecte.');
           activateRevision(revision); status.textContent = 'Révision retrouvée. Rechargez et sélectionnez la table pour générer un rapport.';
