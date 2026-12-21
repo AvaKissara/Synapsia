@@ -176,6 +176,19 @@ def main():
             linked_status, linked_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(linked).encode(), {'Content-Type': 'application/json'})
             if linked_status != 200 or linked_response['report']['revisionId'] != revision['id']:
                 raise RuntimeError('Rapport non associé à la révision demandée')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    "INSERT INTO public.compare_fixture (id, name) VALUES (3, 'Charlie')")
+            refresh_status, refresh_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(linked).encode(), {'Content-Type': 'application/json'})
+            if (refresh_status != 200 or refresh_response['report']['revisionId'] != revision['id']
+                    or refresh_response['report']['comparison']['absent'] != 0 or refresh_response['report']['comparison']['conforming'] != 2
+                    or linked_response['report']['comparison']['absent'] != 1 or linked_response['report']['comparison']['conforming'] != 1):
+                raise RuntimeError('Nouvelle simulation ne reflétant pas la modification cible')
+            old_status, old_report = request(base, 'GET', '/api/local/reports/' + linked_response['report']['id'])
+            if old_status != 200 or old_report != linked_response['report']:
+                raise RuntimeError('Le premier rapport a été modifié par la nouvelle simulation')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    'DELETE FROM public.compare_fixture WHERE id = 3')
+            print('OK Nouvelle simulation reflète la cible modifiée et conserve le rapport précédent')
             coverage = linked_response['report']['controlCoverage']
             statuses = {item['code']: item['status'] for item in coverage['controls']}
             if (coverage['version'] != 1 or coverage['approvalEligibility'] != 'not_established'

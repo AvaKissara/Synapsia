@@ -105,6 +105,10 @@
       <div id="report-content"></div>
       <button id="check-target-signature" type="button">Vérifier la source, la cible et le moteur</button>
       <p id="target-signature-status" class="status" role="status" aria-live="polite"></p>
+      <button id="resimulate-report" type="button">Relancer la simulation et comparer les totaux</button>
+      <p class="hint">Une nouvelle simulation relit la cible et crée un nouveau rapport ; le rapport précédent reste conservé. Les totaux ne permettent pas d’identifier tous les changements de données.</p>
+      <p id="resimulate-status" class="status" role="status" aria-live="polite"></p>
+      <div id="resimulate-comparison"></div>
       <button id="download-report" type="button">Télécharger le rapport JSON</button>
       <button id="download-reject-excerpt" type="button">Télécharger l’extrait des anomalies (CSV)</button>
       <p class="hint">Extrait limité aux détails conservés dans le rapport, sans valeurs brutes : il peut manquer des anomalies. Une apostrophe protège les cellules à risque de formule ; cet export de consultation ne convient pas à la réimportation.</p>
@@ -133,6 +137,7 @@
     function showReport(report) {
       currentReport = report;
       document.getElementById('rejection-download-status').textContent = '';
+      document.getElementById('resimulate-status').textContent = ''; document.getElementById('resimulate-comparison').replaceChildren();
       rejectionItems = []; rejectionPage = 0; document.getElementById('rejection-list').hidden = true;
       const targetChecks = report.targetChecks;
       const content = document.getElementById('report-content'); content.replaceChildren();
@@ -175,6 +180,50 @@
       if (!currentReport) return;
       const url = URL.createObjectURL(new Blob([JSON.stringify(currentReport, null, 2)], { type: 'application/json' }));
       const link = document.createElement('a'); link.href = url; link.download = `synapsia-simulation-partielle-${currentReport.id}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    // BEGIN REPORT COMPARISON
+    function compareReportTotals(previous, current) {
+      if (!previous.revisionId || previous.revisionId !== current.revisionId || previous.source.id !== current.source.id || previous.source.sha256 !== current.source.sha256 || previous.target.schema !== current.target.schema || previous.target.table !== current.target.table) throw new Error('Les rapports ne concernent pas la même révision, source et cible.');
+      return [
+        { label: 'Lignes comparées', before: previous.comparison.examined, after: current.comparison.examined },
+        { label: 'Lignes absentes', before: previous.comparison.absent, after: current.comparison.absent },
+        { label: 'Lignes conformes', before: previous.comparison.conforming, after: current.comparison.conforming },
+        { label: 'Lignes divergentes', before: previous.comparison.conflicting, after: current.comparison.conflicting },
+        { label: 'Lignes exclues avant comparaison', before: previous.comparison.excluded, after: current.comparison.excluded },
+        { label: 'Rejets distincts constatés', before: previous.rejectionThreshold.detectedDistinct, after: current.rejectionThreshold.detectedDistinct }
+      ];
+    }
+    function compareReportSignature(previous, current) {
+      const before = previous.targetSignature, after = current.targetSignature;
+      if (!before?.sha256 || !after?.sha256 || before.version !== after.version || before.algorithm !== after.algorithm) return 'Empreintes partielles de cible indisponibles ou non comparables.';
+      return before.sha256 === after.sha256 ? 'Empreinte partielle de structure : aucun changement détecté.' : 'Empreinte partielle de structure : changement détecté.';
+    }
+    // END REPORT COMPARISON
+    document.getElementById('resimulate-report').addEventListener('click', async event => {
+      if (!currentReport) return;
+      const previous = currentReport, button = event.currentTarget, message = document.getElementById('resimulate-status');
+      if (!previous.revisionId) { message.textContent = 'Ce rapport n’est pas lié à une révision : créez une révision et générez une nouvelle simulation.'; return; }
+      button.disabled = true; message.textContent = 'Nouvelle simulation en lecture sur la cible…';
+      try {
+        const config = previous.configuration;
+        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+          sourceId: previous.source.id, schema: previous.target.schema, table: previous.target.table,
+          columns: config.columns, conversions: config.conversions, transforms: config.transforms,
+          rejectThreshold: config.rejectThreshold, createReport: true, revisionId: previous.revisionId
+        }) });
+        const data = await response.json();
+        if (!response.ok) throw new Error(({ revision_runtime_missing: 'Version du moteur absente de la révision ; créez une nouvelle révision.', revision_runtime_mismatch: 'Version Python ou Unicode modifiée ; créez une nouvelle révision.', revision_engine_missing: 'Empreintes du moteur absentes de la révision ; créez une nouvelle révision.', revision_engine_mismatch: 'Fichiers du moteur modifiés ; créez une nouvelle révision.', source_integrity_failed: 'Source modifiée ; importez une nouvelle version.', source_unavailable: 'Source indisponible.', revision_not_found: 'Révision indisponible.', revision_mismatch: 'La révision ne correspond plus à la configuration du rapport.', reject_detail_limit_exceeded: 'La limite de détails des rejets est dépassée.' })[data.error] || 'La nouvelle simulation est indisponible ; vérifiez l’accès à la source et à la cible.');
+        if (!currentReport || currentReport.id !== previous.id) { loadReports(); return; }
+        const rows = compareReportTotals(previous, data.report);
+        showReport(data.report); history.replaceState(null, '', '#rapport-' + data.report.id); loadReports();
+        const container = document.getElementById('resimulate-comparison');
+        const heading = document.createElement('h3'); heading.textContent = `Comparaison avec le rapport ${previous.id}`; container.append(heading);
+        const list = document.createElement('ul'); for (const row of rows) { const item = document.createElement('li'); item.textContent = `${row.label} : ${row.before} → ${row.after}`; list.append(item); } container.append(list);
+        const structure = document.createElement('p'); structure.textContent = compareReportSignature(previous, data.report); container.append(structure);
+        const note = document.createElement('p'); note.className = 'hint'; note.textContent = 'Des totaux identiques ne garantissent pas que les mêmes lignes ou valeurs sont concernées. Les résultats restent ponctuels et partiels.'; container.append(note);
+        message.textContent = 'Nouvelle simulation enregistrée ; le rapport précédent est conservé.';
+      } catch (error) { if (currentReport && currentReport.id === previous.id) message.textContent = error.message; }
+      finally { button.disabled = false; }
     });
     // BEGIN REJECT EXCERPT
     function formatRejectionCsv(rows) {
