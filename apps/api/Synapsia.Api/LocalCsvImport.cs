@@ -224,6 +224,34 @@ public static class LocalCsvImport
             }
         });
 
+        app.MapGet("/api/local/reports/{id:guid}/observations", async (Guid id, HttpContext http) =>
+        {
+            if (!IsLocal(http)) return Results.StatusCode(403);
+            var directory = Path.Combine(root, "reports", id.ToString("N"));
+            try
+            {
+                var reportPath = Path.Combine(directory, "report.json"); var observationsPath = Path.Combine(directory, "observations.json");
+                if (!File.Exists(reportPath)) return Results.NotFound(new { error = "report_not_found" });
+                using var report = JsonDocument.Parse(await File.ReadAllTextAsync(reportPath, http.RequestAborted));
+                if (report.RootElement.GetProperty("id").GetGuid() != id) return Results.Conflict(new { error = "report_unavailable" });
+                if (!report.RootElement.TryGetProperty("observations", out var metadata)) return Results.NotFound(new { error = "observations_unavailable" });
+                if (!File.Exists(observationsPath)) return Results.Conflict(new { error = "observations_unavailable" });
+                var size = new FileInfo(observationsPath).Length;
+                if (size > 5000000 || metadata.GetProperty("version").GetInt32() != 1) return Results.Conflict(new { error = "observations_unavailable" });
+                var bytes = await File.ReadAllBytesAsync(observationsPath, http.RequestAborted);
+                if (bytes.Length != size || !string.Equals(Convert.ToHexStringLower(SHA256.HashData(bytes)), metadata.GetProperty("sha256").GetString(), StringComparison.Ordinal)) return Results.Conflict(new { error = "observations_unavailable" });
+                using var document = JsonDocument.Parse(bytes);
+                if (document.RootElement.ValueKind != JsonValueKind.Array || document.RootElement.GetArrayLength() != metadata.GetProperty("count").GetInt32() || document.RootElement.GetArrayLength() != report.RootElement.GetProperty("source").GetProperty("recordCount").GetInt32()
+                    || document.RootElement.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || item.GetString() is not ("source_rejected" or "absent" or "conforming" or "conflicting"))) return Results.Conflict(new { error = "observations_unavailable" });
+                return Results.File(bytes, "application/json; charset=utf-8");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
+            {
+                app.Logger.LogWarning("Report observations unavailable: {ErrorType}", error.GetType().Name);
+                return Results.Conflict(new { error = "observations_unavailable" });
+            }
+        });
+
         app.MapPost("/api/local/reports/{id:guid}/check-target", async (Guid id, HttpContext http) =>
         {
             if (!IsLocal(http)) return Results.StatusCode(403);
@@ -424,7 +452,7 @@ public static class LocalCsvImport
                     }
                     if (compareTarget)
                     {
-                        var (comparison, targetRejections) = await CompareTarget(connectionString, request.Schema, request.Table, primary, mappings, result.RootElement, request.CreateReport, http.RequestAborted);
+                        var (comparison, targetRejections, targetObservations) = await CompareTarget(connectionString, request.Schema, request.Table, primary, mappings, result.RootElement, request.CreateReport, http.RequestAborted);
                         if (request.CreateReport)
                         {
                             var sourceRejects = result.RootElement.GetProperty("keyCheck").GetProperty("sourceRejectedRows").GetInt32();
@@ -444,6 +472,20 @@ public static class LocalCsvImport
                             var rejectionBytes = JsonSerializer.SerializeToUtf8Bytes(rejectionDetails, JsonOptions);
                             if (rejectionBytes.Length > 67108864) return Results.UnprocessableEntity(new { error = "reject_detail_limit_exceeded" });
                             var rejectionDigest = Convert.ToHexStringLower(SHA256.HashData(rejectionBytes));
+                            var observedRows = new string?[result.RootElement.GetProperty("recordCount").GetInt32()];
+                            foreach (var detail in rejectionDetails.Where(item => item.Code != "target_conflict"))
+                            {
+                                if (detail.LogicalNumber < 1 || detail.LogicalNumber > observedRows.Length) throw new InvalidOperationException("Invalid rejection row");
+                                observedRows[detail.LogicalNumber - 1] = "source_rejected";
+                            }
+                            foreach (var observation in targetObservations)
+                            {
+                                if (observation.Key < 1 || observation.Key > observedRows.Length || observedRows[observation.Key - 1] is not null) throw new InvalidOperationException("Invalid target observation");
+                                observedRows[observation.Key - 1] = observation.Value;
+                            }
+                            if (observedRows.Any(status => status is null)) throw new InvalidOperationException("Incomplete target observations");
+                            var observationBytes = JsonSerializer.SerializeToUtf8Bytes(observedRows, JsonOptions);
+                            var observationDigest = Convert.ToHexStringLower(SHA256.HashData(observationBytes));
                             var reportId = Guid.NewGuid();
                             var report = new {
                                 id = reportId, version = 1, generatedAtUtc = DateTimeOffset.UtcNow, status = "partial", revisionId = request.RevisionId, runtime = expectedRuntime, engine = expectedEngine,
@@ -455,6 +497,7 @@ public static class LocalCsvImport
                                 key = result.RootElement.GetProperty("keyCheck").Clone(), comparison, targetChecks = comparison.TargetChecks, targetSignature = comparison.TargetSignature,
                                 rejectionThreshold = new { limit = request.RejectThreshold.Value, detectedDistinct = rejected, sourceRejected = sourceRejects, targetConflicts = comparison.Conflicting, exceeded },
                                 rejectionDetails = new { version = 1, count = rejectionDetails.Count, rejectedRows = rejected, sha256 = rejectionDigest },
+                                observations = new { version = 1, count = observedRows.Length, sha256 = observationDigest },
                                 findings = ClassifyFindings(comparison, result.RootElement, exceeded),
                                 controlCoverage = BuildControlCoverage(request.RevisionId is not null, expectedEngine is not null, expectedRuntime is not null),
                                 limitations = new[] { "integer_and_decimal_conversion_feasibility_only", "date_iso_boolean_literals_only", "text_nul_and_varchar_length_only", "primary_key_integer_or_c_text_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
@@ -466,6 +509,7 @@ public static class LocalCsvImport
                             {
                                 Directory.CreateDirectory(staging);
                                 await File.WriteAllBytesAsync(Path.Combine(staging, "rejections.json"), rejectionBytes, http.RequestAborted);
+                                await File.WriteAllBytesAsync(Path.Combine(staging, "observations.json"), observationBytes, http.RequestAborted);
                                 await using (var file = new FileStream(Path.Combine(staging, "report.json"), FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.Asynchronous))
                                 {
                                     await JsonSerializer.SerializeAsync(file, report, JsonOptions, http.RequestAborted);
@@ -632,7 +676,7 @@ public static class LocalCsvImport
 
     private static bool IsSupportedValueType(string type) => type is "integer" or "bigint" or "date" or "boolean" || IsTextValueType(type) || IsNumericValueType(type);
 
-    private static async Task<(TargetComparison Comparison, List<RejectionDetail> Rejections)> CompareTarget(string connectionString, string schema, string table, string[] keys, List<ValueMapping> mappings, JsonElement result, bool captureSignature, CancellationToken token)
+    private static async Task<(TargetComparison Comparison, List<RejectionDetail> Rejections, Dictionary<int, string> Observations)> CompareTarget(string connectionString, string schema, string table, string[] keys, List<ValueMapping> mappings, JsonElement result, bool captureSignature, CancellationToken token)
     {
         var candidates = result.GetProperty("candidates").EnumerateArray().Select(e => e.Clone()).ToArray();
         var keyPositions = keys.Select(key => mappings.FindIndex(mapping => mapping.Name == key)).ToArray();
@@ -650,6 +694,7 @@ public static class LocalCsvImport
         var absent = 0; var conforming = 0; var conflicting = 0;
         var examples = new List<object>();
         var targetRejections = new List<RejectionDetail>();
+        var targetObservations = new Dictionary<int, string>();
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, token);
@@ -709,9 +754,10 @@ public static class LocalCsvImport
                     if (differingColumns.Count == 0) { conforming++; status = "conforming"; } else { conflicting++; status = "conflicting"; if (captureSignature) foreach (var column in differingColumns) { if (targetRejections.Count >= 100000) throw new RejectionLimitException(); targetRejections.Add(new(number, "target_conflict", null, column)); } }
                 }
                 if (examples.Count < 50) examples.Add(new { logicalNumber = number, status, differingColumns });
+                if (captureSignature && !targetObservations.TryAdd(number, status)) throw new InvalidOperationException("Duplicate target observation");
             }
         }
-        return (new TargetComparison(candidates.Length, result.GetProperty("recordCount").GetInt32() - candidates.Length, absent, conforming, conflicting, examples, targetChecks, targetSignature), targetRejections);
+        return (new TargetComparison(candidates.Length, result.GetProperty("recordCount").GetInt32() - candidates.Length, absent, conforming, conflicting, examples, targetChecks, targetSignature), targetRejections, targetObservations);
     }
 
     private static async Task<TargetChecks> InspectTarget(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema, string table, List<ValueMapping> mappings, CancellationToken token)

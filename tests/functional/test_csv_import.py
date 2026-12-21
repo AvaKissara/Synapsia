@@ -479,6 +479,28 @@ class LocalImportTests(unittest.TestCase):
         status, _ = self.request("GET", "/api/local/target/tables", headers={"Origin": "https://example.com"})
         self.assertEqual(status, 403)
 
+    def test_report_observations_integrity_and_legacy_report(self):
+        report_id = 'aaaaaaaa-bbbb-cccc-dddd-ffffffffffff'
+        directory = Path(self.temp.name) / 'reports' / report_id.replace('-', '')
+        directory.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, directory)
+        report_path = directory / 'report.json'; observation_path = directory / 'observations.json'
+        url = '/api/local/reports/' + report_id + '/observations'
+        report_path.write_text(json.dumps({'id': report_id}), encoding='utf-8')
+        status, _ = self.request('GET', url)
+        self.assertEqual(status, 404)
+        data = b'["absent","source_rejected"]'
+        observation_path.write_bytes(data)
+        report = {'id': report_id, 'source': {'recordCount': 2}, 'observations': {'version': 1, 'count': 2, 'sha256': hashlib.sha256(data).hexdigest()}}
+        report_path.write_text(json.dumps(report), encoding='utf-8')
+        status, body = self.request('GET', url)
+        self.assertEqual((status, body), (200, data))
+        status, _ = self.request('GET', url, headers={'Origin': 'https://example.com'})
+        self.assertEqual(status, 403)
+        observation_path.write_bytes(b'[]')
+        status, _ = self.request('GET', url)
+        self.assertEqual(status, 409)
+
     def test_rejection_details_integrity_and_legacy_report(self):
         report_id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
         directory = Path(self.temp.name) / 'reports' / report_id.replace('-', '')

@@ -198,6 +198,13 @@
       if (!before?.sha256 || !after?.sha256 || before.version !== after.version || before.algorithm !== after.algorithm) return 'Empreintes partielles de cible indisponibles ou non comparables.';
       return before.sha256 === after.sha256 ? 'Empreinte partielle de structure : aucun changement détecté.' : 'Empreinte partielle de structure : changement détecté.';
     }
+    function compareRowStatuses(before, after, count) {
+      const allowed = new Set(['source_rejected', 'absent', 'conforming', 'conflicting']);
+      if (!Array.isArray(before) || !Array.isArray(after) || before.length !== count || after.length !== count || before.some(value => !allowed.has(value)) || after.some(value => !allowed.has(value))) throw new Error('Statuts de lignes invalides ou incomplets.');
+      const examples = []; let changed = 0;
+      for (let index = 0; index < count; index++) if (before[index] !== after[index]) { changed++; if (examples.length < 50) examples.push({ logicalNumber: index + 1, before: before[index], after: after[index] }); }
+      return { changed, examples };
+    }
     // END REPORT COMPARISON
     document.getElementById('resimulate-report').addEventListener('click', async event => {
       if (!currentReport) return;
@@ -220,8 +227,20 @@
         const heading = document.createElement('h3'); heading.textContent = `Comparaison avec le rapport ${previous.id}`; container.append(heading);
         const list = document.createElement('ul'); for (const row of rows) { const item = document.createElement('li'); item.textContent = `${row.label} : ${row.before} → ${row.after}`; list.append(item); } container.append(list);
         const structure = document.createElement('p'); structure.textContent = compareReportSignature(previous, data.report); container.append(structure);
-        const note = document.createElement('p'); note.className = 'hint'; note.textContent = 'Des totaux identiques ne garantissent pas que les mêmes lignes ou valeurs sont concernées. Les résultats restent ponctuels et partiels.'; container.append(note);
+        const rowStatus = document.createElement('p'); rowStatus.textContent = 'Comparaison des statuts par ligne…'; container.append(rowStatus);
+        const note = document.createElement('p'); note.className = 'hint'; note.textContent = 'La comparaison des statuts ne détecte pas un changement de valeur ou de motif qui conserve le même statut. Les résultats restent ponctuels et partiels.'; container.append(note);
         message.textContent = 'Nouvelle simulation enregistrée ; le rapport précédent est conservé.';
+        try {
+          const responses = await Promise.all([fetch('/api/local/reports/' + previous.id + '/observations'), fetch('/api/local/reports/' + data.report.id + '/observations')]);
+          if (responses.some(item => !item.ok)) throw new Error('Statuts détaillés indisponibles ou altérés ; les anciens rapports ne les contiennent pas.');
+          const [before, after] = await Promise.all(responses.map(item => item.json()));
+          if (!currentReport || currentReport.id !== data.report.id) return;
+          const differences = compareRowStatuses(before, after, data.report.source.recordCount);
+          const labels = { source_rejected: 'rejetée avant comparaison', absent: 'absente', conforming: 'conforme', conflicting: 'divergente' };
+          rowStatus.textContent = `${differences.changed} ligne(s) ont changé de statut depuis le rapport précédent.`;
+          if (differences.examples.length) { const list = document.createElement('ul'); for (const row of differences.examples) { const item = document.createElement('li'); item.textContent = `Ligne ${row.logicalNumber} : ${labels[row.before]} → ${labels[row.after]}`; list.append(item); } rowStatus.after(list); }
+          if (differences.changed > differences.examples.length) rowStatus.textContent += ' Seules les 50 premières sont affichées.';
+        } catch (error) { if (currentReport && currentReport.id === data.report.id) rowStatus.textContent = error.message; }
       } catch (error) { if (currentReport && currentReport.id === previous.id) message.textContent = error.message; }
       finally { button.disabled = false; }
     });

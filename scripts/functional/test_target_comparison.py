@@ -186,9 +186,32 @@ def main():
             old_status, old_report = request(base, 'GET', '/api/local/reports/' + linked_response['report']['id'])
             if old_status != 200 or old_report != linked_response['report']:
                 raise RuntimeError('Le premier rapport a été modifié par la nouvelle simulation')
+            old_obs_path = '/api/local/reports/' + linked_response['report']['id'] + '/observations'
+            new_obs_path = '/api/local/reports/' + refresh_response['report']['id'] + '/observations'
+            old_obs_status, old_observations = request(base, 'GET', old_obs_path)
+            new_obs_status, new_observations = request(base, 'GET', new_obs_path)
+            if old_obs_status != 200 or new_obs_status != 200 or old_observations != ['conforming', 'conflicting', 'absent', 'source_rejected', 'source_rejected', 'source_rejected'] or new_observations[2] != 'conforming':
+                raise RuntimeError('Statuts complets par ligne incorrects')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    'DELETE FROM public.compare_fixture WHERE id = 1')
+            swap_status, swap_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(linked).encode(), {'Content-Type': 'application/json'})
+            if swap_status != 200 or any(swap_response['report']['comparison'][key] != linked_response['report']['comparison'][key] for key in ('absent', 'conforming', 'conflicting')):
+                raise RuntimeError('Les totaux du scénario de permutation diffèrent')
+            swap_obs_status, swap_observations = request(base, 'GET', '/api/local/reports/' + swap_response['report']['id'] + '/observations')
+            if swap_obs_status != 200 or swap_observations[0] != 'absent' or swap_observations[2] != 'conforming':
+                raise RuntimeError('Changements par ligne masqués par les totaux identiques')
+            observation_file = Path(temp) / 'reports' / linked_response['report']['id'].replace('-', '') / 'observations.json'
+            observation_bytes = observation_file.read_bytes(); observation_file.write_bytes(b'[]')
+            altered_status, _ = request(base, 'GET', old_obs_path)
+            if altered_status != 409:
+                raise RuntimeError('Statuts de lignes altérés acceptés')
+            observation_file.write_bytes(observation_bytes)
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    "INSERT INTO public.compare_fixture (id, name) VALUES (1, 'Alice')")
             command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
                     'DELETE FROM public.compare_fixture WHERE id = 3')
             print('OK Nouvelle simulation reflète la cible modifiée et conserve le rapport précédent')
+            print('OK Statuts par ligne : permutation malgré totaux identiques et altération refusée')
             coverage = linked_response['report']['controlCoverage']
             statuses = {item['code']: item['status'] for item in coverage['controls']}
             if (coverage['version'] != 1 or coverage['approvalEligibility'] != 'not_established'

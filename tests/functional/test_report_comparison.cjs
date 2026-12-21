@@ -8,6 +8,7 @@ const html = fs.readFileSync(path.join(__dirname, '../../apps/api/Synapsia.Api/w
 const code = html.split('// BEGIN REPORT COMPARISON')[1].split('// END REPORT COMPARISON')[0];
 const compare = vm.runInNewContext(code + '\ncompareReportTotals');
 const compareSignature = vm.runInNewContext(code + '\ncompareReportSignature');
+const compareRows = vm.runInNewContext(code + '\ncompareRowStatuses');
 
 function report() {
   return { revisionId: 'rev', source: { id: 'source', sha256: 'hash' }, target: { schema: 'public', table: 'clients' },
@@ -43,4 +44,19 @@ test('refuse la comparaison si la révision, la source ou la cible diffère', ()
     const after = report(); change(after);
     assert.throws(() => compare(before, after), /même révision/);
   }
+});
+
+test('repère les changements par ligne même si les totaux sont identiques', () => {
+  const result = compareRows(['absent', 'conforming', 'source_rejected'], ['conforming', 'absent', 'source_rejected'], 3);
+  assert.equal(result.changed, 2);
+  assert.equal(result.examples[0].logicalNumber, 1);
+  assert.equal(result.examples[1].logicalNumber, 2);
+  assert.throws(() => compareRows(['absent'], ['absent', 'conforming'], 2), /invalides/);
+  assert.throws(() => compareRows(['absent'], ['inconnu'], 1), /invalides/);
+});
+
+test('limite les exemples sans tronquer le nombre de lignes modifiées', () => {
+  const result = compareRows(Array(75).fill('absent'), Array(75).fill('conforming'), 75);
+  assert.equal(result.changed, 75);
+  assert.equal(result.examples.length, 50);
 });
