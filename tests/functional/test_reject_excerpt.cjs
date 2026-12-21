@@ -8,6 +8,7 @@ const html = fs.readFileSync(path.join(__dirname, '../../apps/api/Synapsia.Api/w
 const code = html.split('// BEGIN REJECT EXCERPT')[1].split('// END REJECT EXCERPT')[0];
 const csv = vm.runInNewContext(code + '\nrejectExcerptCsv');
 const fullCsv = vm.runInNewContext(code + '\nrejectDetailsCsv');
+const fullJson = vm.runInNewContext(code + '\nrejectDetailsJson');
 
 test('extrait les motifs sans valeurs et conserve les chevauchements', () => {
   const report = {
@@ -51,4 +52,30 @@ test('exporte tous les motifs conservés en protégeant les cellules', () => {
   const result = fullCsv({ revisionId: 'rev' }, details);
   assert.equal(result.split('\r\n').length - 1, 121);
   assert.match(result, /"120","integer_format","'=id","id","rev","controles_partiels"/);
+});
+
+test('export JSON structuré lié au rapport, sans valeurs brutes', () => {
+  const report = { id: 'report', revisionId: 'revision', generatedAtUtc: '2026-01-01T00:00:00Z', source: { id: 'source', sha256: 'digest' },
+    target: { schema: 'public', table: 'clients' }, rejectionDetails: { count: 3, rejectedRows: 2 } };
+  const details = [{ logicalNumber: 1, code: 'integer_format', source: 'id', target: 'id', value: 'DONNEE_PRIVEE' },
+    { logicalNumber: 1, code: 'duplicate_key', source: null, target: null },
+    { logicalNumber: 3, code: 'target_conflict', source: null, target: 'name' }];
+  const text = fullJson(report, details), result = JSON.parse(text);
+  assert.equal(result.scope, 'controles_partiels');
+  assert.equal(result.reportId, 'report');
+  assert.equal(result.revisionId, 'revision');
+  assert.equal(result.rejectedRows, 2);
+  assert.equal(result.reasonCount, 3);
+  assert.equal(result.rejections.length, 3);
+  assert.doesNotMatch(text, /DONNEE_PRIVEE/);
+  assert.throws(() => fullJson({ ...report, rejectionDetails: { count: 2, rejectedRows: 2 } }, details), /incohérents/);
+  assert.throws(() => fullJson({ ...report, rejectionDetails: { count: 3, rejectedRows: 3 } }, details), /incohérents/);
+});
+
+test('export JSON sans rejet conserve les compteurs à zéro', () => {
+  const report = { id: 'report', revisionId: null, generatedAtUtc: '2026-01-01T00:00:00Z', source: { id: 'source', sha256: 'digest' },
+    target: { schema: 'public', table: 'clients' }, rejectionDetails: { count: 0, rejectedRows: 0 } };
+  const result = JSON.parse(fullJson(report, []));
+  assert.equal(result.revisionId, null);
+  assert.deepEqual(result.rejections, []);
 });

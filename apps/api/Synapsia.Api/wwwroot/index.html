@@ -109,6 +109,7 @@
       <button id="download-reject-excerpt" type="button">Télécharger l’extrait des anomalies (CSV)</button>
       <p class="hint">Extrait limité aux détails conservés dans le rapport, sans valeurs brutes : il peut manquer des anomalies. Une apostrophe protège les cellules à risque de formule ; cet export de consultation ne convient pas à la réimportation.</p>
       <button id="download-rejections" type="button">Télécharger tous les rejets constatés (CSV)</button>
+      <button id="download-rejections-json" type="button">Télécharger tous les rejets constatés (JSON)</button>
       <button id="view-rejections" type="button">Consulter tous les rejets constatés</button>
       <p class="hint">Pour les nouveaux rapports uniquement. Les rejets reflètent les contrôles partiels et peuvent comporter plusieurs motifs par ligne. Les cellules à risque de formule sont protégées pour la consultation.</p>
       <p id="rejection-download-status" class="status" role="status" aria-live="polite"></p>
@@ -200,6 +201,17 @@
       for (const item of details) rows.push([item.logicalNumber, item.code, item.source || '', item.target || '', report.revisionId || '', 'controles_partiels']);
       return formatRejectionCsv(rows);
     }
+    function rejectDetailsJson(report, details) {
+      const metadata = report.rejectionDetails;
+      if (!metadata || !Array.isArray(details) || details.length !== metadata.count || new Set(details.map(item => item.logicalNumber)).size !== metadata.rejectedRows) throw new Error('Détails des rejets incohérents avec le rapport.');
+      return JSON.stringify({
+        version: 1, scope: 'controles_partiels', reportId: report.id, revisionId: report.revisionId || null,
+        generatedAtUtc: report.generatedAtUtc, source: { id: report.source.id, sha256: report.source.sha256 },
+        target: { schema: report.target.schema, table: report.target.table },
+        rejectedRows: metadata.rejectedRows, reasonCount: metadata.count,
+        rejections: details.map(item => ({ logicalNumber: item.logicalNumber, code: item.code, source: item.source ?? null, target: item.target ?? null }))
+      }, null, 2);
+    }
     // END REJECT EXCERPT
     document.getElementById('download-reject-excerpt').addEventListener('click', () => {
       if (!currentReport) return;
@@ -217,6 +229,19 @@
         if (!currentReport || currentReport.id !== report.id) return;
         const url = URL.createObjectURL(new Blob([rejectDetailsCsv(report, details)], { type: 'text/csv;charset=utf-8' }));
         const link = document.createElement('a'); link.href = url; link.download = `synapsia-rejets-${report.id}.csv`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+        message.textContent = `${report.rejectionDetails.rejectedRows} ligne(s) rejetée(s) ; ${details.length} motif(s) constaté(s) dans les contrôles partiels.`;
+      } catch (error) { if (currentReport && currentReport.id === report.id) message.textContent = error.message; }
+      finally { event.currentTarget.disabled = false; }
+    });
+    document.getElementById('download-rejections-json').addEventListener('click', async event => {
+      if (!currentReport) return;
+      const report = currentReport, message = document.getElementById('rejection-download-status'); event.currentTarget.disabled = true; message.textContent = 'Chargement des rejets…';
+      try {
+        const response = await fetch('/api/local/reports/' + report.id + '/rejections');
+        if (!response.ok) throw new Error('Détails complets indisponibles ou altérés ; générez un nouveau rapport.');
+        const details = await response.json(); if (!currentReport || currentReport.id !== report.id) return;
+        const url = URL.createObjectURL(new Blob([rejectDetailsJson(report, details)], { type: 'application/json;charset=utf-8' }));
+        const link = document.createElement('a'); link.href = url; link.download = `synapsia-rejets-${report.id}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
         message.textContent = `${report.rejectionDetails.rejectedRows} ligne(s) rejetée(s) ; ${details.length} motif(s) constaté(s) dans les contrôles partiels.`;
       } catch (error) { if (currentReport && currentReport.id === report.id) message.textContent = error.message; }
       finally { event.currentTarget.disabled = false; }
