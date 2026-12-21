@@ -208,17 +208,13 @@ public static class LocalCsvImport
             var directory = Path.Combine(root, "reports", id.ToString("N"));
             try
             {
-                var reportPath = Path.Combine(directory, "report.json"); var detailPath = Path.Combine(directory, "rejections.json");
+                var reportPath = Path.Combine(directory, "report.json");
                 if (!File.Exists(reportPath)) return Results.NotFound(new { error = "report_not_found" });
                 using var report = JsonDocument.Parse(await File.ReadAllTextAsync(reportPath, http.RequestAborted));
                 if (report.RootElement.GetProperty("id").GetGuid() != id) return Results.Conflict(new { error = "report_unavailable" });
-                if (!report.RootElement.TryGetProperty("rejectionDetails", out var details)) return Results.NotFound(new { error = "rejection_details_unavailable" });
-                if (!File.Exists(detailPath)) return Results.Conflict(new { error = "rejection_details_unavailable" });
-                var size = new FileInfo(detailPath).Length;
-                if (size > 67108864) return Results.Conflict(new { error = "rejection_details_unavailable" });
-                var bytes = await File.ReadAllBytesAsync(detailPath, http.RequestAborted);
-                if (bytes.Length != size || details.GetProperty("version").GetInt32() != 1 || !string.Equals(Convert.ToHexStringLower(SHA256.HashData(bytes)), details.GetProperty("sha256").GetString(), StringComparison.Ordinal))
-                    return Results.Conflict(new { error = "rejection_details_unavailable" });
+                var (detailStatus, bytes) = await ReadRejectionDetails(report.RootElement, directory, http.RequestAborted);
+                if (detailStatus == "not_available") return Results.NotFound(new { error = "rejection_details_unavailable" });
+                if (detailStatus != "intact" || bytes is null) return Results.Conflict(new { error = "rejection_details_unavailable" });
                 return Results.File(bytes, "application/json; charset=utf-8");
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
@@ -267,6 +263,7 @@ public static class LocalCsvImport
                 if (report.GetProperty("id").GetGuid() != id) return Results.Conflict(new { error = "report_unavailable" });
                 var sourceStatus = await CheckReportSource(root, report, http.RequestAborted);
                 var targetStatus = await CheckTarget(report, app.Configuration["LocalTarget:ConnectionString"], http.RequestAborted);
+                var (rejectionsStatus, _) = await ReadRejectionDetails(report, Path.GetDirectoryName(path)!, http.RequestAborted);
                 var engineStatus = "not_available"; var runtimeStatus = "not_available";
                 if (report.TryGetProperty("engine", out var engineJson) && engineJson.ValueKind == JsonValueKind.Object)
                 {
@@ -295,9 +292,9 @@ public static class LocalCsvImport
                         else runtimeStatus = "unavailable";
                     }
                 }
-                var refreshRequired = sourceStatus is "changed" or "missing" || targetStatus is "changed" or "not_available" or "unsupported_version" || engineStatus is "changed" or "not_available" || runtimeStatus is "changed" or "not_available";
-                var overall = refreshRequired ? "new_report_required" : sourceStatus == "intact" && targetStatus == "unchanged" && engineStatus == "unchanged" && runtimeStatus is "unchanged" or "not_required" ? "no_change_detected" : "inconclusive";
-                return Results.Ok(new { source = sourceStatus, target = targetStatus, engine = engineStatus, runtime = runtimeStatus, overall, checkedAtUtc = DateTimeOffset.UtcNow });
+                var refreshRequired = sourceStatus is "changed" or "missing" || targetStatus is "changed" or "not_available" or "unsupported_version" || engineStatus is "changed" or "not_available" || runtimeStatus is "changed" or "not_available" || rejectionsStatus is "changed" or "missing" or "not_available" or "unsupported_version";
+                var overall = refreshRequired ? "new_report_required" : sourceStatus == "intact" && targetStatus == "unchanged" && engineStatus == "unchanged" && rejectionsStatus == "intact" && runtimeStatus is "unchanged" or "not_required" ? "no_change_detected" : "inconclusive";
+                return Results.Ok(new { source = sourceStatus, target = targetStatus, engine = engineStatus, runtime = runtimeStatus, rejections = rejectionsStatus, overall, checkedAtUtc = DateTimeOffset.UtcNow });
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or KeyNotFoundException or IOException or UnauthorizedAccessException)
             {
@@ -497,6 +494,28 @@ public static class LocalCsvImport
                 return Results.Json(new { error = "value_check_unavailable" }, statusCode: 503);
             }
         });
+    }
+
+    private static async Task<(string Status, byte[]? Bytes)> ReadRejectionDetails(JsonElement report, string directory, CancellationToken token)
+    {
+        if (!report.TryGetProperty("rejectionDetails", out var details) || details.ValueKind == JsonValueKind.Null) return ("not_available", null);
+        try
+        {
+            if (details.GetProperty("version").GetInt32() != 1) return ("unsupported_version", null);
+            var digest = details.GetProperty("sha256").GetString();
+            if (digest is null || digest.Length != 64 || !digest.All(Uri.IsHexDigit)) return ("not_available", null);
+            var detailPath = Path.Combine(directory, "rejections.json");
+            if (!File.Exists(detailPath)) return ("missing", null);
+            var size = new FileInfo(detailPath).Length;
+            if (size > 67108864) return ("changed", null);
+            var bytes = await File.ReadAllBytesAsync(detailPath, token);
+            if (bytes.Length != size || !string.Equals(Convert.ToHexStringLower(SHA256.HashData(bytes)), digest, StringComparison.OrdinalIgnoreCase)) return ("changed", null);
+            return ("intact", bytes);
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
+        { return ("not_available", null); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { return ("unavailable", null); }
     }
 
     private static async Task<string> CheckTarget(JsonElement report, string? connectionString, CancellationToken token)

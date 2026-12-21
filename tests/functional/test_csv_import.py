@@ -560,6 +560,24 @@ class LocalImportTests(unittest.TestCase):
         result = json.loads(body)
         self.assertEqual((result['source'], result['target'], result['overall']), ('intact', 'not_available', 'new_report_required'))
         self.assertEqual((result['engine'], result['runtime']), ('not_available', 'not_available'))
+        self.assertEqual(result['rejections'], 'not_available')
+        detail_path = report_dir / 'rejections.json'
+        detail_bytes = b'[]'
+        detail_path.write_bytes(detail_bytes)
+        report['rejectionDetails'] = {'version': 1, 'sha256': hashlib.sha256(detail_bytes).hexdigest()}
+        (report_dir / 'report.json').write_text(json.dumps(report), encoding='utf-8')
+        status, body = self.request('POST', path)
+        self.assertEqual(json.loads(body)['rejections'], 'intact')
+        detail_path.write_bytes(b'[1]')
+        status, body = self.request('POST', path)
+        self.assertEqual(json.loads(body)['rejections'], 'changed')
+        detail_path.unlink()
+        status, body = self.request('POST', path)
+        self.assertEqual(json.loads(body)['rejections'], 'missing')
+        report['rejectionDetails']['version'] = 2
+        (report_dir / 'report.json').write_text(json.dumps(report), encoding='utf-8')
+        status, body = self.request('POST', path)
+        self.assertEqual(json.loads(body)['rejections'], 'unsupported_version')
         source_path.write_bytes(b'id\n2\n')
         status, body = self.request('POST', path)
         self.assertEqual(json.loads(body)['source'], 'changed')

@@ -212,8 +212,21 @@ def main():
             expect_signature('unchanged')
             expect_preconditions('intact', 'unchanged', 'no_change_detected')
             check_status, check_response = request(base, 'POST', preconditions_path)
-            if check_status != 200 or check_response['engine'] != 'unchanged' or check_response['runtime'] != 'not_required':
+            if check_status != 200 or check_response['engine'] != 'unchanged' or check_response['runtime'] != 'not_required' or check_response['rejections'] != 'intact':
                 raise RuntimeError('Moteur non reconnu sur le rapport lié')
+            linked_details = Path(temp) / 'reports' / linked_response['report']['id'].replace('-', '') / 'rejections.json'
+            linked_bytes = linked_details.read_bytes()
+            linked_details.write_bytes(b'[]')
+            check_status, check_response = request(base, 'POST', preconditions_path)
+            if check_status != 200 or check_response['rejections'] != 'changed' or check_response['overall'] != 'new_report_required':
+                raise RuntimeError('Détails de rejets altérés non détectés')
+            linked_details.unlink()
+            check_status, check_response = request(base, 'POST', preconditions_path)
+            if check_status != 200 or check_response['rejections'] != 'missing' or check_response['overall'] != 'new_report_required':
+                raise RuntimeError('Détails de rejets absents non détectés')
+            linked_details.write_bytes(linked_bytes)
+            expect_preconditions('intact', 'unchanged', 'no_change_detected')
+            print('OK Préconditions : détails des rejets intacts, modifiés et absents distingués')
             old_status, old_check = request(base, 'POST', '/api/local/reports/' + report['id'] + '/check-preconditions')
             if old_status != 200 or old_check['engine'] != 'not_available' or old_check['overall'] != 'new_report_required':
                 raise RuntimeError('Rapport sans empreinte moteur considéré vérifiable')
