@@ -21,6 +21,7 @@ public static class LocalCsvImport
         bool HasStandaloneUniqueIndexes);
     private sealed record TargetComparison(int Examined, int Excluded, int Absent, int Conforming, int Conflicting, List<object> Examples, TargetChecks TargetChecks, TargetSchemaFingerprint.Signature? TargetSignature);
     private sealed record ReportFinding(string Code, string Message);
+    private sealed record ControlCoverage(string Code, string Label, string Status, string Detail);
     private sealed record RejectionDetail(int LogicalNumber, string Code, string? Source, string? Target);
     private sealed record ReportSummary(Guid Id, DateTimeOffset GeneratedAtUtc, Guid SourceId, string Schema, string Table, int BlockingCount, int RejectThreshold, int RejectedDistinct);
     private sealed class InspectorUnavailableException(string reason) : Exception(reason);
@@ -463,6 +464,7 @@ public static class LocalCsvImport
                                 rejectionThreshold = new { limit = request.RejectThreshold.Value, detectedDistinct = rejected, sourceRejected = sourceRejects, targetConflicts = comparison.Conflicting, exceeded },
                                 rejectionDetails = new { version = 1, count = rejectionDetails.Count, rejectedRows = rejected, sha256 = rejectionDigest },
                                 findings = ClassifyFindings(comparison, result.RootElement, exceeded),
+                                controlCoverage = BuildControlCoverage(request.RevisionId is not null, expectedEngine is not null, expectedRuntime is not null, LocalRevisions.NeedsRuntime(transforms)),
                                 limitations = new[] { "integer_and_decimal_conversion_feasibility_only", "date_iso_boolean_literals_only", "text_nul_and_varchar_length_only", "primary_key_integer_or_c_text_only", "target_visibility_depends_on_account", "target_comparison_is_point_in_time", "constraints_defaults_and_schema_compatibility_not_validated", "insert_grants_do_not_establish_full_authorization", "no_approval_or_migration" }
                             };
                             var reportsRoot = Path.Combine(root, "reports");
@@ -696,6 +698,24 @@ public static class LocalCsvImport
         }
         if (select is null) throw new InvalidOperationException("Target metadata unavailable");
         return new TargetChecks(select.Value, insert, rowSecurity, rowSecurityActive, checks, foreignKeys, unique, triggers, rules, partition, missing, defaults, generated, noInsert, standaloneUniqueIndexes);
+    }
+
+    private static object BuildControlCoverage(bool linkedRevision, bool engineRecorded, bool runtimeRecorded, bool runtimeRequired)
+    {
+        var controls = new List<ControlCoverage>
+        {
+            new("source_integrity", "Source et lecture", "performed", "Empreinte de la source vérifiée et fichier lu pour les contrôles de cette simulation."),
+            new("revision", "Révision associée", linkedRevision ? "performed" : "not_established", linkedRevision ? "La configuration correspond à la révision indiquée." : "Ce rapport n'est pas lié à une révision enregistrée."),
+            new("engine", "Fichiers du moteur Python", engineRecorded ? "performed" : "not_established", engineRecorded ? "Empreintes des fichiers vérifiées pour cette simulation." : "Empreintes non associées à une révision pour ce rapport."),
+            new("runtime", "Versions Python et Unicode", runtimeRequired ? (runtimeRecorded ? "performed" : "not_established") : "not_applicable", runtimeRequired ? (runtimeRecorded ? "Versions contrôlées pour les transformations concernées." : "Versions nécessaires non établies.") : "Aucune des transformations choisies ne nécessite ce contrôle dans cette version."),
+            new("values_and_keys", "Valeurs, clés et doublons", "partial", "Contrôles effectués pour les types et règles pris en charge ; les autres règles et types ne sont pas qualifiés."),
+            new("target_comparison", "Comparaison avec la cible", "partial", "Lecture ponctuelle des colonnes mappées, limitée à la visibilité du compte et aux clés prises en charge."),
+            new("rejects_and_threshold", "Rejets constatés et seuil", "partial", "Détails et seuil établis pour les seuls contrôles effectués ; d'autres rejets peuvent apparaître."),
+            new("target_structure", "Structure et droits de la cible", "partial", "Métadonnées, certains droits et empreinte partielle examinés ; droits complets, stabilité et signature pertinente ne sont pas établis."),
+            new("constraints", "Contraintes et effets de la cible", "not_established", "Les effets des contraintes, défauts, politiques et autres mécanismes ne sont pas tous validés."),
+            new("execution_preconditions", "Conditions d'exécution et approbation", "not_established", "Le protocole d'exécution, la réservation et les contrôles nécessaires à l'approbation ne sont pas intégrés à ce parcours.")
+        };
+        return new { version = 1, approvalEligibility = "not_established", controls };
     }
 
     private static object ClassifyFindings(TargetComparison comparison, JsonElement values, bool thresholdExceeded)

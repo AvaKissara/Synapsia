@@ -157,6 +157,12 @@
       function details(title, entries) { if (!entries.length) return; const heading = document.createElement('h3'); heading.textContent = title; content.append(heading); const list = document.createElement('ul'); for (const text of entries) { const item = document.createElement('li'); item.textContent = text; list.append(item); } content.append(list); }
       details('Points bloquants constatés', report.findings.blocking.length ? report.findings.blocking.map(item => item.message) : ['Aucun point bloquant détecté parmi les contrôles effectués.']);
       details('Éléments à vérifier', report.findings.review.map(item => item.message));
+      if (report.controlCoverage?.version === 1 && Array.isArray(report.controlCoverage.controls)) {
+        const coverageLabels = { performed: 'effectué', partial: 'partiel', not_established: 'non établi', not_applicable: 'non applicable' };
+        details('Périmètre des contrôles avant approbation', report.controlCoverage.controls.map(item => `${item.label} — ${coverageLabels[item.status] || 'statut inconnu'} : ${item.detail}`));
+      } else {
+        details('Périmètre des contrôles avant approbation', ['Ce rapport ancien ne contient pas le détail structuré des contrôles.']);
+      }
       const qualification = document.createElement('p'); qualification.className = 'hint'; qualification.textContent = 'L’absence de point bloquant détecté ne signifie pas que la migration est autorisée : ce rapport reste partiel.'; content.append(qualification);
       details('Premières erreurs de valeurs', report.values.errors.map(row => `Ligne ${row.logicalNumber} : ` + row.reasons.map(reason => `${reason.source} → ${reason.target} : ${valueReason(reason.reason)}`).join(' ; ')));
       details('Premiers groupes de clés dupliquées', report.key.groups.map(group => `Lignes ${group.logicalNumbers.join(', ')}${group.count > group.logicalNumbers.length ? ` et ${group.count - group.logicalNumbers.length} autre(s)` : ''}`));

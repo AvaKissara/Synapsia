@@ -176,6 +176,18 @@ def main():
             linked_status, linked_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(linked).encode(), {'Content-Type': 'application/json'})
             if linked_status != 200 or linked_response['report']['revisionId'] != revision['id']:
                 raise RuntimeError('Rapport non associé à la révision demandée')
+            coverage = linked_response['report']['controlCoverage']
+            statuses = {item['code']: item['status'] for item in coverage['controls']}
+            if (coverage['version'] != 1 or coverage['approvalEligibility'] != 'not_established'
+                    or statuses.get('source_integrity') != 'performed' or statuses.get('revision') != 'performed'
+                    or statuses.get('engine') != 'performed' or statuses.get('runtime') != 'not_applicable'
+                    or statuses.get('values_and_keys') != 'partial' or statuses.get('target_comparison') != 'partial'
+                    or statuses.get('constraints') != 'not_established' or statuses.get('execution_preconditions') != 'not_established'):
+                raise RuntimeError('Périmètre des contrôles du rapport lié incorrect')
+            unlinked_statuses = {item['code']: item['status'] for item in report['controlCoverage']['controls']}
+            if unlinked_statuses.get('revision') != 'not_established' or unlinked_statuses.get('engine') != 'not_established':
+                raise RuntimeError('Rapport sans révision présenté comme lié')
+            print('OK Contrôles effectués, partiels et non établis distingués ; approbation non établie')
             linked['rejectThreshold'] = 3
             mismatch_status, mismatch = request(base, 'POST', '/api/local/target/check-values', json.dumps(linked).encode(), {'Content-Type': 'application/json'})
             if mismatch_status != 409 or mismatch.get('error') != 'revision_mismatch':
@@ -585,6 +597,8 @@ def main():
             if case_status != 200:
                 raise RuntimeError(f'Simulation avec casse refusée : HTTP {case_status}, {case_result}')
             case_report = case_result['report']
+            if {item['code']: item['status'] for item in case_report['controlCoverage']['controls']}.get('runtime') != 'performed':
+                raise RuntimeError('Contrôle de runtime Unicode absent du périmètre')
             if (case_report['key']['duplicateRows'] != 2 or case_report['comparison']['conforming'] != 1
                     or case_report['comparison']['excluded'] != 2 or case_report['configuration']['transforms'] != ['trim_lower', 'none']
                     or case_report['runtime'] != case_revision['runtime'] or case_report['engine'] != case_revision['engine']):
