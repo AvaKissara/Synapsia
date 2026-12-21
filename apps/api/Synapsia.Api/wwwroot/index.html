@@ -18,6 +18,27 @@
     .empty { min-height: 220px; display: grid; place-content: center; text-align: center; } .empty p { margin: 0; } .badge { display: inline-block; background: #e3f3ec; color: #176d61; font-weight: 700; font-size: 12px; padding: 6px 9px; border-radius: 20px; }
     .facts { display: flex; flex-wrap: wrap; gap: 22px; margin: 20px 0; } .fact strong, .fact span { display: block; } .fact strong { font-size: 20px; } .fact span { color: #667780; font-size: 12px; margin-top: 2px; }
     .meta { font-size: 12px; color: #60737a; overflow-wrap: anywhere; } .table-wrap { overflow: auto; border: 1px solid #e1e9e7; border-radius: 8px; } table { width: 100%; border-collapse: collapse; font-size: 13px; } th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #edf1f0; max-width: 260px; overflow-wrap: anywhere; white-space: pre-wrap; vertical-align: top; } th { background: #f6f9f8; color: #3c5754; } tr:last-child td { border-bottom: 0; }
+    button:focus-visible, summary:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 3px solid #d58e28; outline-offset: 3px; }
+    .report-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 20px 0; }
+    .summary-tile { border: 1px solid #dfeae7; border-radius: 10px; padding: 14px; background: #f7faf9; }
+    .summary-tile strong { display: block; color: #173c38; font-size: 23px; line-height: 1.2; }
+    .summary-tile span { display: block; margin-top: 5px; font-size: 13px; color: #526b68; }
+    .report-disclosure { border: 1px solid #e0e9e7; border-radius: 9px; margin-top: 10px; background: #fff; }
+    .report-disclosure summary { cursor: pointer; padding: 13px 15px; color: #224d48; font-weight: 700; }
+    .report-disclosure > div { padding: 0 15px 14px; overflow-wrap: anywhere; }
+    .report-disclosure ul { padding-left: 20px; margin: 4px 0; } .report-disclosure li { margin: 7px 0; line-height: 1.5; }
+    .report-disclosure p { margin: 8px 0; }
+    .report-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; margin-top: 24px; }
+    .action-group { border: 1px solid #dfeae7; border-radius: 10px; padding: 17px; background: #f8fbfa; min-width: 0; }
+    .action-group h3 { margin: 0; font-size: 16px; color: #234943; } .action-group button { margin: 10px 8px 0 0; }
+    .action-group .status:empty { display: none; } .action-group .status { margin-top: 10px; }
+    .comparison-card { margin-top: 18px; padding: 18px; border: 1px solid #cce2dc; border-radius: 10px; background: #f7fbf9; }
+    .comparison-card:empty { display: none; } .comparison-card h3 { margin: 0 0 12px; color: #1d4d43; font-size: 17px; overflow-wrap: anywhere; }
+    .comparison-card .table-wrap { background: #fff; } .comparison-card .table-wrap th:not(:first-child), .comparison-card .table-wrap td:not(:first-child) { text-align: right; }
+    .comparison-card .hint { margin-top: 14px; } .comparison-card .comparison-status { font-weight: 650; color: #28564e; margin: 14px 0 6px; }
+    .comparison-card .comparison-details { margin: 8px 0; border-left: 3px solid #a6d2c3; padding-left: 12px; }
+    .comparison-card .comparison-details summary { cursor: pointer; color: #195e51; font-weight: 650; } .comparison-card .comparison-details li { margin: 6px 0; overflow-wrap: anywhere; }
+    .archive-summary { cursor: pointer; color: #244b46; font-size: 17px; font-weight: 700; }
     .footnote { font-size: 13px; color: #647779; margin-top: 22px; } [hidden] { display: none !important; } @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } main { padding-top: 26px; } }
   </style>
 </head>
@@ -28,18 +49,20 @@
     <h1>Importer un fichier CSV</h1>
     <p class="lead">Ajoutez un fichier synthétique pour vérifier sa structure et découvrir ses premières lignes. Chaque import crée une version distincte.</p>
     <section class="card" style="margin-bottom:20px" aria-labelledby="revisions-title">
-      <h2 id="revisions-title">Révisions enregistrées</h2>
-      <p class="hint">Configurations locales figées, non approuvées. Chaque enregistrement crée une nouvelle référence.</p>
-      <button id="refresh-revisions" type="button">Actualiser les révisions</button>
-      <p id="revisions-status" class="status" role="status" aria-live="polite"></p>
-      <div id="revisions-list"></div>
+      <details><summary class="archive-summary" id="revisions-title">Révisions enregistrées</summary>
+        <p class="hint">Configurations locales figées, non approuvées. Chaque enregistrement crée une nouvelle référence.</p>
+        <button id="refresh-revisions" type="button">Actualiser les révisions</button>
+        <p id="revisions-status" class="status" role="status" aria-live="polite"></p>
+        <div id="revisions-list"></div>
+      </details>
     </section>
     <section class="card" style="margin-bottom:20px" aria-labelledby="reports-title">
-      <h2 id="reports-title">Rapports enregistrés</h2>
-      <p class="hint">Retrouvez vos rapports de simulation partielle et leur configuration. Les résultats décrivent la cible au moment du contrôle.</p>
-      <button id="refresh-reports" type="button">Actualiser la liste</button>
-      <p id="reports-status" class="status" role="status" aria-live="polite"></p>
-      <div id="reports-list"></div>
+      <details><summary class="archive-summary" id="reports-title">Rapports enregistrés</summary>
+        <p class="hint">Retrouvez vos rapports de simulation partielle et leur configuration. Les résultats décrivent la cible au moment du contrôle.</p>
+        <button id="refresh-reports" type="button">Actualiser la liste</button>
+        <p id="reports-status" class="status" role="status" aria-live="polite"></p>
+        <div id="reports-list"></div>
+      </details>
     </section>
     <div class="layout">
       <section class="card" aria-labelledby="import-title">
@@ -103,20 +126,28 @@
       <h2 id="report-title">Rapport de simulation partielle</h2>
       <p class="hint">Rapport historique conservé localement, sans écriture métier ni approbation. La cible peut avoir changé depuis sa génération.</p>
       <div id="report-content"></div>
-      <button id="check-target-signature" type="button">Vérifier la source, la cible et le moteur</button>
-      <p id="target-signature-status" class="status" role="status" aria-live="polite"></p>
-      <button id="resimulate-report" type="button">Relancer la simulation et comparer les totaux</button>
-      <p class="hint">Une nouvelle simulation relit la cible et crée un nouveau rapport ; le rapport précédent reste conservé. Les totaux ne permettent pas d’identifier tous les changements de données.</p>
-      <p id="resimulate-status" class="status" role="status" aria-live="polite"></p>
-      <div id="resimulate-comparison"></div>
-      <button id="download-report" type="button">Télécharger le rapport JSON</button>
-      <button id="download-reject-excerpt" type="button">Télécharger l’extrait des anomalies (CSV)</button>
-      <p class="hint">Extrait limité aux détails conservés dans le rapport, sans valeurs brutes : il peut manquer des anomalies. Une apostrophe protège les cellules à risque de formule ; cet export de consultation ne convient pas à la réimportation.</p>
-      <button id="download-rejections" type="button">Télécharger tous les rejets constatés (CSV)</button>
-      <button id="download-rejections-json" type="button">Télécharger tous les rejets constatés (JSON)</button>
-      <button id="view-rejections" type="button">Consulter tous les rejets constatés</button>
-      <p class="hint">Pour les nouveaux rapports uniquement. Les rejets reflètent les contrôles partiels et peuvent comporter plusieurs motifs par ligne. Les cellules à risque de formule sont protégées pour la consultation.</p>
-      <p id="rejection-download-status" class="status" role="status" aria-live="polite"></p>
+      <div class="report-actions">
+        <section class="action-group" aria-labelledby="report-checks-title">
+          <h3 id="report-checks-title">Actualiser les constats</h3>
+          <p class="hint">Vérifiez les préconditions ou relancez la simulation pour relire la cible. Le rapport précédent reste conservé.</p>
+          <button id="check-target-signature" type="button">Vérifier les préconditions</button>
+          <p id="target-signature-status" class="status" role="status" aria-live="polite"></p>
+          <button id="resimulate-report" type="button">Relancer et comparer la simulation</button>
+          <p id="resimulate-status" class="status" role="status" aria-live="polite"></p>
+        </section>
+        <section class="action-group" aria-labelledby="report-exports-title">
+          <h3 id="report-exports-title">Consulter et exporter</h3>
+          <p class="hint">Les rejets reflètent les contrôles partiels. Les exports CSV sont protégés contre les formules pour la consultation ; ils ne sont pas destinés à la réimportation.</p>
+          <button id="view-rejections" type="button">Consulter les rejets</button>
+          <button id="download-rejections" type="button">Rejets complets · CSV</button>
+          <button id="download-rejections-json" type="button">Rejets complets · JSON</button>
+          <button id="download-report" type="button">Rapport · JSON</button>
+          <button id="download-reject-excerpt" type="button">Extrait limité · CSV</button>
+          <p class="hint">Les rejets complets sont disponibles pour les nouveaux rapports ; l’extrait limité peut omettre des anomalies.</p>
+          <p id="rejection-download-status" class="status" role="status" aria-live="polite"></p>
+        </section>
+      </div>
+      <div id="resimulate-comparison" class="comparison-card" role="region" aria-label="Comparaison des simulations" aria-live="polite"></div>
       <div id="rejection-list" hidden><p id="rejection-page-status"></p><ul id="rejection-page"></ul><button id="rejection-prev" type="button">Page précédente</button> <button id="rejection-next" type="button">Page suivante</button></div>
     </section>
     <p class="footnote">Première étape locale sur données synthétiques. La simulation et la migration ne sont pas encore disponibles.</p>
@@ -126,6 +157,7 @@
     let activeSource = null, activeRevision = null, currentReport = null, navigationVersion = 0, reportsVersion = 0, revisionsVersion = 0;
     let rejectionItems = [], rejectionPage = 0;
     function valueReason(code) { return ({ integer_range: 'entier hors limites', integer_format: 'format entier invalide', text_too_long: 'texte trop long pour la colonne', text_nul: 'caractère nul interdit dans un texte PostgreSQL', transform_too_large: 'résultat de transformation trop volumineux', empty_key: 'clé textuelle vide', date_invalid: 'date invalide au format AAAA-MM-JJ', boolean_invalid: 'booléen différent de true ou false', decimal_format: 'format décimal invalide', decimal_scale: 'décimal non représentable sans arrondi', decimal_range: 'décimal hors précision autorisée' })[code] || 'motif non reconnu'; }
+    function rejectionLabel(code) { return ({ duplicate_key: 'clé dupliquée', target_conflict: 'divergence avec la cible' })[code] || valueReason(code); }
     function conversionLabel(code) { return ({ date_yyyy_mm_dd: 'date AAAA-MM-JJ', bool_true_false: 'booléen true/false', decimal_dot: 'décimal avec point', decimal_comma: 'décimal avec virgule', none: 'aucune' })[code || 'none'] || 'non reconnue'; }
     function transformLabel(code) { return ({ none: 'aucune', trim: 'retirer les espaces aux extrémités', empty_to_null: 'vide → NULL', trim_empty_to_null: 'retirer les espaces puis vide → NULL', lower: 'minuscules', upper: 'majuscules', trim_lower: 'retirer les espaces puis minuscules', trim_upper: 'retirer les espaces puis majuscules' })[code || 'none'] || 'non reconnue'; }
     function comparisonExample(example) {
@@ -141,6 +173,16 @@
       rejectionItems = []; rejectionPage = 0; document.getElementById('rejection-list').hidden = true;
       const targetChecks = report.targetChecks;
       const content = document.getElementById('report-content'); content.replaceChildren();
+      const summary = document.createElement('div'); summary.className = 'report-summary'; summary.setAttribute('aria-label', 'Résumé de la simulation');
+      for (const [value, label] of [
+        [report.source.recordCount, 'lignes lues'],
+        [report.comparison.absent, 'lignes absentes en cible'],
+        [report.comparison.conforming, 'lignes conformes'],
+        [report.comparison.conflicting, 'lignes divergentes'],
+        [report.rejectionThreshold.detectedDistinct, 'lignes rejetées constatées']
+      ]) { const tile = document.createElement('div'); tile.className = 'summary-tile'; const number = document.createElement('strong'); number.textContent = String(value); const caption = document.createElement('span'); caption.textContent = label; tile.append(number, caption); summary.append(tile); }
+      content.append(summary);
+      const threshold = document.createElement('p'); threshold.className = 'hint'; threshold.textContent = `Seuil de rejet : ${report.rejectionThreshold.limit} · ${report.rejectionThreshold.exceeded ? 'dépassé' : 'non dépassé'} sur les contrôles réalisés.`; content.append(threshold);
       const lines = [
         `Référence du rapport : ${report.id}`,
         report.revisionId ? `Révision : ${report.revisionId}` : 'Rapport ancien non lié à une révision enregistrée.',
@@ -159,9 +201,9 @@
         `Colonnes obligatoires non mappées sans défaut : ${targetChecks.missingRequiredColumns.length} ; défauts à examiner : ${targetChecks.defaultsToReview.length} ; colonnes générées ou identités à examiner : ${targetChecks.generatedToReview.length}.`,
         'Les comptes d’erreurs et de doublons peuvent se recouper. La visibilité des lignes dépend du compte et la cible peut changer. Les droits INSERT sont aussi examinés sur les colonnes mappées ; les politiques de lignes, autres privilèges et contraintes restent à examiner.'
       ];
-      for (const text of lines) { const p = document.createElement('p'); p.textContent = text; content.append(p); }
-      function details(title, entries) { if (!entries.length) return; const heading = document.createElement('h3'); heading.textContent = title; content.append(heading); const list = document.createElement('ul'); for (const text of entries) { const item = document.createElement('li'); item.textContent = text; list.append(item); } content.append(list); }
-      details('Points bloquants constatés', report.findings.blocking.length ? report.findings.blocking.map(item => item.message) : ['Aucun point bloquant détecté parmi les contrôles effectués.']);
+      const context = document.createElement('details'); context.className = 'report-disclosure'; const contextTitle = document.createElement('summary'); contextTitle.textContent = 'Contexte, configuration et compteurs'; const contextBody = document.createElement('div'); for (const text of lines) { const p = document.createElement('p'); p.textContent = text; contextBody.append(p); } context.append(contextTitle, contextBody); content.append(context);
+      function details(title, entries, open = false) { if (!entries.length) return; const section = document.createElement('details'); section.className = 'report-disclosure'; section.open = open; const heading = document.createElement('summary'); heading.textContent = title; const body = document.createElement('div'); const list = document.createElement('ul'); for (const text of entries) { const item = document.createElement('li'); item.textContent = text; list.append(item); } body.append(list); section.append(heading, body); content.append(section); }
+      details('Points bloquants constatés', report.findings.blocking.length ? report.findings.blocking.map(item => item.message) : ['Aucun point bloquant détecté parmi les contrôles effectués.'], true);
       details('Éléments à vérifier', report.findings.review.map(item => item.message));
       if (report.controlCoverage?.version === 1 && Array.isArray(report.controlCoverage.controls)) {
         const coverageLabels = { performed: 'effectué', partial: 'partiel', not_established: 'non établi', not_applicable: 'non applicable' };
@@ -205,6 +247,30 @@
       for (let index = 0; index < count; index++) if (before[index] !== after[index]) { changed++; if (examples.length < 50) examples.push({ logicalNumber: index + 1, before: before[index], after: after[index] }); }
       return { changed, examples };
     }
+    function compareRowReasons(beforeStatuses, afterStatuses, beforeDetails, afterDetails, count) {
+      compareRowStatuses(beforeStatuses, afterStatuses, count);
+      function group(details, statuses) {
+        if (!Array.isArray(details)) throw new Error('Détails des motifs invalides.');
+        const grouped = new Map();
+        for (const item of details) {
+          if (!Number.isInteger(item.logicalNumber) || item.logicalNumber < 1 || item.logicalNumber > count || typeof item.code !== 'string' || (item.source != null && typeof item.source !== 'string') || (item.target != null && typeof item.target !== 'string')) throw new Error('Détails des motifs invalides.');
+          const status = statuses[item.logicalNumber - 1];
+          if ((status !== 'conflicting' || item.code !== 'target_conflict') && (status !== 'source_rejected' || item.code === 'target_conflict')) throw new Error('Détails des motifs incohérents avec les statuts.');
+          if (!grouped.has(item.logicalNumber)) grouped.set(item.logicalNumber, []);
+          grouped.get(item.logicalNumber).push(JSON.stringify([item.code, item.source ?? null, item.target ?? null]));
+        }
+        for (let index = 0; index < count; index++) if ((statuses[index] === 'source_rejected' || statuses[index] === 'conflicting') && !grouped.has(index + 1)) throw new Error('Détails des motifs incomplets.');
+        for (const values of grouped.values()) values.sort();
+        return grouped;
+      }
+      const before = group(beforeDetails, beforeStatuses), after = group(afterDetails, afterStatuses), examples = []; let changed = 0;
+      for (let index = 0; index < count; index++) {
+        if (beforeStatuses[index] !== afterStatuses[index]) continue;
+        const oldReasons = before.get(index + 1) || [], newReasons = after.get(index + 1) || [];
+        if (JSON.stringify(oldReasons) !== JSON.stringify(newReasons)) { changed++; if (examples.length < 50) examples.push({ logicalNumber: index + 1, before: oldReasons.map(JSON.parse), after: newReasons.map(JSON.parse) }); }
+      }
+      return { changed, examples };
+    }
     // END REPORT COMPARISON
     document.getElementById('resimulate-report').addEventListener('click', async event => {
       if (!currentReport) return;
@@ -224,11 +290,14 @@
         const rows = compareReportTotals(previous, data.report);
         showReport(data.report); history.replaceState(null, '', '#rapport-' + data.report.id); loadReports();
         const container = document.getElementById('resimulate-comparison');
-        const heading = document.createElement('h3'); heading.textContent = `Comparaison avec le rapport ${previous.id}`; container.append(heading);
-        const list = document.createElement('ul'); for (const row of rows) { const item = document.createElement('li'); item.textContent = `${row.label} : ${row.before} → ${row.after}`; list.append(item); } container.append(list);
+        const heading = document.createElement('h3'); heading.textContent = 'Évolution depuis la simulation précédente'; container.append(heading);
+        const reference = document.createElement('p'); reference.className = 'meta'; reference.textContent = `Rapport précédent : ${previous.id}`; container.append(reference);
+        const tableWrap = document.createElement('div'); tableWrap.className = 'table-wrap'; const grid = document.createElement('table');
+        const thead = document.createElement('thead'), header = document.createElement('tr'); for (const title of ['Indicateur', 'Précédent', 'Nouveau']) { const cell = document.createElement('th'); cell.scope = 'col'; cell.textContent = title; header.append(cell); } thead.append(header); grid.append(thead);
+        const tbody = document.createElement('tbody'); for (const row of rows) { const tr = document.createElement('tr'); const label = document.createElement('th'); label.scope = 'row'; label.textContent = row.label; const before = document.createElement('td'); before.textContent = String(row.before); const after = document.createElement('td'); after.textContent = String(row.after); tr.append(label, before, after); tbody.append(tr); } grid.append(tbody); tableWrap.append(grid); container.append(tableWrap);
         const structure = document.createElement('p'); structure.textContent = compareReportSignature(previous, data.report); container.append(structure);
-        const rowStatus = document.createElement('p'); rowStatus.textContent = 'Comparaison des statuts par ligne…'; container.append(rowStatus);
-        const note = document.createElement('p'); note.className = 'hint'; note.textContent = 'La comparaison des statuts ne détecte pas un changement de valeur ou de motif qui conserve le même statut. Les résultats restent ponctuels et partiels.'; container.append(note);
+        const rowStatus = document.createElement('p'); rowStatus.className = 'comparison-status'; rowStatus.textContent = 'Comparaison des statuts par ligne…'; container.append(rowStatus);
+        const note = document.createElement('p'); note.className = 'hint'; note.textContent = 'La comparaison ne détecte pas un changement de valeur qui conserve le même statut et les mêmes motifs. Les résultats restent ponctuels et partiels.'; container.append(note);
         message.textContent = 'Nouvelle simulation enregistrée ; le rapport précédent est conservé.';
         try {
           const responses = await Promise.all([fetch('/api/local/reports/' + previous.id + '/observations'), fetch('/api/local/reports/' + data.report.id + '/observations')]);
@@ -238,8 +307,19 @@
           const differences = compareRowStatuses(before, after, data.report.source.recordCount);
           const labels = { source_rejected: 'rejetée avant comparaison', absent: 'absente', conforming: 'conforme', conflicting: 'divergente' };
           rowStatus.textContent = `${differences.changed} ligne(s) ont changé de statut depuis le rapport précédent.`;
-          if (differences.examples.length) { const list = document.createElement('ul'); for (const row of differences.examples) { const item = document.createElement('li'); item.textContent = `Ligne ${row.logicalNumber} : ${labels[row.before]} → ${labels[row.after]}`; list.append(item); } rowStatus.after(list); }
+          if (differences.examples.length) { const disclosure = document.createElement('details'); disclosure.className = 'comparison-details'; const title = document.createElement('summary'); title.textContent = 'Voir les lignes dont le statut a changé'; const list = document.createElement('ul'); for (const row of differences.examples) { const item = document.createElement('li'); item.textContent = `Ligne ${row.logicalNumber} : ${labels[row.before]} → ${labels[row.after]}`; list.append(item); } disclosure.append(title, list); rowStatus.after(disclosure); }
           if (differences.changed > differences.examples.length) rowStatus.textContent += ' Seules les 50 premières sont affichées.';
+          const reasonsStatus = document.createElement('p'); reasonsStatus.className = 'comparison-status'; reasonsStatus.textContent = 'Comparaison des motifs des lignes de statut inchangé…'; container.insertBefore(reasonsStatus, note);
+          try {
+            const reasonResponses = await Promise.all([fetch('/api/local/reports/' + previous.id + '/rejections'), fetch('/api/local/reports/' + data.report.id + '/rejections')]);
+            if (reasonResponses.some(item => !item.ok)) throw new Error('Détails des motifs indisponibles ou altérés.');
+            const [oldReasons, newReasons] = await Promise.all(reasonResponses.map(item => item.json()));
+            if (!currentReport || currentReport.id !== data.report.id) return;
+            const reasonDiff = compareRowReasons(before, after, oldReasons, newReasons, data.report.source.recordCount);
+            reasonsStatus.textContent = `${reasonDiff.changed} ligne(s) de statut inchangé ont des motifs différents.`;
+            if (reasonDiff.examples.length) { const disclosure = document.createElement('details'); disclosure.className = 'comparison-details'; const title = document.createElement('summary'); title.textContent = 'Voir les lignes dont les motifs ont changé'; const list = document.createElement('ul'); const format = reasons => reasons.map(([code, source, target]) => `${rejectionLabel(code)}${source ? ` · source : ${source}` : ''}${target ? ` · cible : ${target}` : ''}`).join(' ; ') || 'aucun'; for (const row of reasonDiff.examples) { const item = document.createElement('li'); item.textContent = `Ligne ${row.logicalNumber} : ${format(row.before)} → ${format(row.after)}`; list.append(item); } disclosure.append(title, list); reasonsStatus.after(disclosure); }
+            if (reasonDiff.changed > reasonDiff.examples.length) reasonsStatus.textContent += ' Seules les 50 premières sont affichées.';
+          } catch (error) { if (currentReport && currentReport.id === data.report.id) reasonsStatus.textContent = error.message; }
         } catch (error) { if (currentReport && currentReport.id === data.report.id) rowStatus.textContent = error.message; }
       } catch (error) { if (currentReport && currentReport.id === previous.id) message.textContent = error.message; }
       finally { button.disabled = false; }
@@ -316,7 +396,7 @@
     });
     function renderRejectionPage() {
       const start = rejectionPage * 100, page = document.getElementById('rejection-page'); page.replaceChildren();
-      for (const item of rejectionItems.slice(start, start + 100)) { const li = document.createElement('li'); li.textContent = `Ligne ${item.logicalNumber} : ${item.code}${item.source ? ` · source : ${item.source}` : ''}${item.target ? ` · cible : ${item.target}` : ''}`; page.append(li); }
+      for (const item of rejectionItems.slice(start, start + 100)) { const li = document.createElement('li'); li.textContent = `Ligne ${item.logicalNumber} : ${rejectionLabel(item.code)}${item.source ? ` · source : ${item.source}` : ''}${item.target ? ` · cible : ${item.target}` : ''}`; page.append(li); }
       document.getElementById('rejection-page-status').textContent = rejectionItems.length ? `Motifs ${start + 1} à ${Math.min(start + 100, rejectionItems.length)} sur ${rejectionItems.length}.` : 'Aucun rejet constaté.';
       document.getElementById('rejection-prev').disabled = rejectionPage === 0;
       document.getElementById('rejection-next').disabled = start + 100 >= rejectionItems.length;

@@ -468,6 +468,25 @@ def main():
             if typed_examples[2]['differingColumns'] != ['day', 'active']:
                 raise RuntimeError('Les deux colonnes divergentes ne sont pas identifiées')
             print('OK Colonnes divergentes identifiées sans afficher les valeurs')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    "UPDATE public.typed_fixture SET day = '2024-03-01' WHERE id = 2")
+            refreshed_status, refreshed_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(typed_check).encode(), {'Content-Type': 'application/json'})
+            if refreshed_status != 200:
+                raise RuntimeError('Nouvelle simulation typée refusée')
+            refreshed_report = refreshed_response['report']
+            status_a, rows_a = request(base, 'GET', '/api/local/reports/' + typed_report['id'] + '/observations')
+            status_b, rows_b = request(base, 'GET', '/api/local/reports/' + refreshed_report['id'] + '/observations')
+            details_a_status, details_a = request(base, 'GET', '/api/local/reports/' + typed_report['id'] + '/rejections')
+            details_b_status, details_b = request(base, 'GET', '/api/local/reports/' + refreshed_report['id'] + '/rejections')
+            if any(status != 200 for status in (status_a, status_b, details_a_status, details_b_status)):
+                raise RuntimeError('Observations ou motifs de la simulation indisponibles')
+            old_columns = {item['target'] for item in details_a if item['logicalNumber'] == 2 and item['code'] == 'target_conflict'}
+            new_columns = {item['target'] for item in details_b if item['logicalNumber'] == 2 and item['code'] == 'target_conflict'}
+            if rows_a != rows_b or rows_a[1] != 'conflicting' or old_columns != {'day', 'active'} or new_columns != {'active'}:
+                raise RuntimeError('Modification de motifs sous statut inchangé non retrouvée')
+            command('docker', 'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-c',
+                    "UPDATE public.typed_fixture SET day = '2024-02-29' WHERE id = 2")
+            print('OK Motifs de divergence modifiés malgré un statut inchangé')
             typed_check['conversions'] = ['none', 'none', 'bool_true_false']
             typed_status, typed_response = request(base, 'POST', '/api/local/target/check-values', json.dumps(typed_check).encode(), {'Content-Type': 'application/json'})
             if typed_status != 409 or typed_response.get('error') != 'revision_mismatch':
