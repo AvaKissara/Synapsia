@@ -3,11 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const html = fs.readFileSync(path.join(__dirname, '../../apps/api/Synapsia.Api/wwwroot/index.html'), 'utf8');
-const code = html.split('// BEGIN MAPPING CHECK')[1].split('// END MAPPING CHECK')[0];
-const check = vm.runInNewContext(code + '\ncheckMapping', { conversionLabel: value => value });
-const suggestionCode = html.split('// BEGIN MAPPING SUGGESTIONS')[1].split('// END MAPPING SUGGESTIONS')[0];
-const suggest = vm.runInNewContext(suggestionCode + '\nsuggestMappings');
+const code = fs.readFileSync(path.join(__dirname, '../../apps/api/Synapsia.Api/wwwroot/mapping-utils.js'), 'utf8');
+const check = vm.runInNewContext(code + '\ncheckMapping');
+const suggest = vm.runInNewContext(code + '\nsuggestMappings');
 const table = { columns: [
   { name: 'client_id', type: 'bigint', nullable: false, generated: false, hasDefault: false },
   { name: 'name', type: 'text', nullable: false, generated: false, hasDefault: false },

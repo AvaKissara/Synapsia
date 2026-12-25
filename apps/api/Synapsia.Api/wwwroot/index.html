@@ -161,6 +161,7 @@
     </section>
     <p class="footnote">Parcours local sur données synthétiques. La simulation est partielle ; l’approbation et la migration ne sont pas disponibles.</p>
   </main>
+  <script src="/mapping-utils.js"></script>
   <script src="/report-utils.js"></script>
   <script>
     const form = document.getElementById('import-form'), status = document.getElementById('status'), submit = document.getElementById('submit');
@@ -177,7 +178,6 @@
     }));
     function valueReason(code) { return ({ integer_range: 'entier hors limites', integer_format: 'format entier invalide', text_too_long: 'texte trop long pour la colonne', text_nul: 'caractère nul interdit dans un texte PostgreSQL', transform_too_large: 'résultat de transformation trop volumineux', empty_key: 'clé textuelle vide', date_invalid: 'date invalide au format AAAA-MM-JJ', boolean_invalid: 'booléen différent de true ou false', decimal_format: 'format décimal invalide', decimal_scale: 'décimal non représentable sans arrondi', decimal_range: 'décimal hors précision autorisée' })[code] || 'motif non reconnu'; }
     function rejectionLabel(code) { return ({ duplicate_key: 'clé dupliquée', target_conflict: 'divergence avec la cible' })[code] || valueReason(code); }
-    function conversionLabel(code) { return ({ date_yyyy_mm_dd: 'date AAAA-MM-JJ', bool_true_false: 'booléen true/false', decimal_dot: 'décimal avec point', decimal_comma: 'décimal avec virgule', none: 'aucune' })[code || 'none'] || 'non reconnue'; }
     function transformLabel(code) { return ({ none: 'aucune', trim: 'retirer les espaces aux extrémités', empty_to_null: 'vide → NULL', trim_empty_to_null: 'retirer les espaces puis vide → NULL', lower: 'minuscules', upper: 'majuscules', trim_lower: 'retirer les espaces puis minuscules', trim_upper: 'retirer les espaces puis majuscules' })[code || 'none'] || 'non reconnue'; }
     function comparisonExample(example) {
       const labels = { absent: 'absente', conforming: 'présente et conforme', conflicting: 'présente et divergente' };
@@ -370,40 +370,8 @@
       } catch (error) { if (currentReport && currentReport.id === reportId) { message.className = 'status error'; message.textContent = error.message; } }
       finally { button.disabled = false; }
     });
-    // BEGIN MAPPING CHECK
-    function checkMapping(table, columns, conversions = null) {
-      const problems = [], warnings = [], selected = columns.filter(Boolean), byName = new Map(table.columns.map(column => [column.name, column]));
-      if (!selected.length) problems.push('Associez au moins une colonne source.');
-      if (new Set(selected).size !== selected.length) problems.push('Une colonne cible ne peut être utilisée qu’une fois.');
-      for (const name of selected) {
-        const column = byName.get(name);
-        if (!column) { problems.push(`La colonne « ${name} » n’existe pas dans la table sélectionnée.`); continue; }
-        if (column.generated) problems.push(`La colonne « ${name} » est générée ou une identité ; son alimentation n’est pas prise en charge ici.`);
-        const numeric = /^numeric\((\d+),(\d+)\)$/.exec(column.type);
-        if (conversions) { const choice = conversions[columns.indexOf(name)]; const expected = column.type === 'date' ? 'date_yyyy_mm_dd' : column.type === 'boolean' ? 'bool_true_false' : 'none'; if (numeric ? !['decimal_dot', 'decimal_comma'].includes(choice) : choice !== expected) problems.push(numeric ? `Choisissez le séparateur décimal pour la colonne « ${name} ».` : `Choisissez la conversion « ${conversionLabel(expected)} » pour la colonne « ${name} ».`); }
-        const supported = ['text', 'integer', 'bigint', 'boolean', 'date'].includes(column.type) || /^character varying\(\d+\)$/.test(column.type) || (numeric && Number(numeric[1]) >= 1 && Number(numeric[1]) <= 18 && Number(numeric[2]) <= 6 && Number(numeric[2]) <= Number(numeric[1]));
-        if (!supported) problems.push(`Le type « ${column.type} » de « ${name} » n’est pas pris en charge par ce contrôle.`);
-      }
-      for (const column of table.columns) {
-        if (selected.includes(column.name) || column.nullable) continue;
-        if (column.hasDefault || column.generated) warnings.push(`La colonne obligatoire « ${column.name} » n’est pas mappée ; sa génération ou sa valeur par défaut reste à vérifier.`);
-        else problems.push(`La colonne obligatoire « ${column.name} » n’est pas mappée et n’a pas de valeur par défaut.`);
-      }
-      return { problems, warnings };
-    }
-    // END MAPPING CHECK
-    // BEGIN MAPPING SUGGESTIONS
-    function suggestMappings(headers, columns, targets) {
-      const available = new Set(targets.filter(column => !column.generated && column.name === column.name.trim()).map(column => column.name));
-      const used = new Set(columns.map(name => name.trim()).filter(Boolean));
-      return columns.map((value, index) => {
-        const name = headers[index];
-        if (value.trim() || !name || name !== name.trim() || !available.has(name) || used.has(name)) return value;
-        used.add(name);
-        return name;
-      });
-    }
-    // END MAPPING SUGGESTIONS
+
+
     const mappingForm = document.getElementById('mapping-form'), mappingRows = document.getElementById('mapping-rows'), mappingStatus = document.getElementById('mapping-status');
     const tableSelect = document.getElementById('discovered-tables'), keySelect = document.getElementById('comparison-key'), targetStatus = document.getElementById('target-status'), columnOptions = document.getElementById('target-columns');
     const revisionStatus = document.getElementById('revision-status');
