@@ -39,15 +39,36 @@
     .comparison-card .comparison-details { margin: 8px 0; border-left: 3px solid #a6d2c3; padding-left: 12px; }
     .comparison-card .comparison-details summary { cursor: pointer; color: #195e51; font-weight: 650; } .comparison-card .comparison-details li { margin: 6px 0; overflow-wrap: anywhere; }
     .archive-summary { cursor: pointer; color: #244b46; font-size: 17px; font-weight: 700; }
+    .workspace-nav { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 24px; }
+    .workspace-nav a { color: #1d5e54; background: #e8f2ef; border: 1px solid #d5e8e2; border-radius: 8px; padding: 9px 13px; font-size: 14px; font-weight: 650; text-decoration: none; }
+    .workspace-nav a:hover { background: #d9ebe5; }
+    .step-label { display: inline-block; color: #237b6d; font-size: 12px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; margin-bottom: 9px; }
+    .workflow-block { margin-top: 24px; padding-top: 22px; border-top: 1px solid #e1ebe8; }
+    .workflow-block h3 { margin: 0; color: #234943; font-size: 17px; }
+    .workflow-block .hint { max-width: 760px; }
+    .workflow-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; }
+    .workflow-actions button { margin: 12px 0 0; }
+    .secondary-button { color: #195f54; background: #e4f1ed; border: 1px solid #cde2da; }
+    .secondary-button:hover { background: #d3e9e1; }
+    .workflow-disclosure { margin-top: 20px; border: 1px solid #dce9e5; border-radius: 10px; background: #f8fbfa; }
+    .workflow-disclosure > summary { cursor: pointer; padding: 16px; color: #235a50; font-weight: 700; }
+    .workflow-disclosure > div { padding: 0 16px 16px; }
+    .guide-list { margin: 12px 0 0; padding-left: 20px; color: #526371; font-size: 14px; line-height: 1.6; }
+    .guide-list li { margin-bottom: 8px; } .guide-list strong { color: #264b46; }
     .footnote { font-size: 13px; color: #647779; margin-top: 22px; } [hidden] { display: none !important; } @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } main { padding-top: 26px; } }
   </style>
 </head>
 <body>
   <header><div class="brand">SYNAPSIA<small>Intégration de données · espace local</small></div></header>
   <main>
-    <div class="eyebrow">Préparation · 01</div>
-    <h1>Importer un fichier CSV</h1>
-    <p class="lead">Ajoutez un fichier synthétique pour vérifier sa structure et découvrir ses premières lignes. Chaque import crée une version distincte.</p>
+    <div class="eyebrow">Espace de préparation local</div>
+    <h1>Préparer une migration</h1>
+    <p class="lead">Importez votre fichier, préparez le mapping, puis générez une simulation partielle pour examiner les résultats.</p>
+    <nav class="workspace-nav" aria-label="Parcours de préparation">
+      <a href="#source-section">1 · Source</a><a href="#mapping-section">2 · Cible et mapping</a><a href="#report-section">3 · Rapport</a><a href="#archives">Historique</a><a href="#action-guide">Guide des actions</a>
+    </nav>
+    <p id="navigation-status" class="status" role="status" aria-live="polite"></p>
+    <div id="archives">
     <section class="card" style="margin-bottom:20px" aria-labelledby="revisions-title">
       <details><summary class="archive-summary" id="revisions-title">Révisions enregistrées</summary>
         <p class="hint">Configurations locales figées, non approuvées. Chaque enregistrement crée une nouvelle référence.</p>
@@ -64,8 +85,10 @@
         <div id="reports-list"></div>
       </details>
     </section>
+    </div>
     <div class="layout">
-      <section class="card" aria-labelledby="import-title">
+      <section class="card" id="source-section" aria-labelledby="import-title">
+        <span class="step-label">Étape 1 · Source</span>
         <h2 id="import-title">Fichier source</h2>
         <p class="hint">Choisissez le séparateur utilisé dans votre fichier.</p>
         <form id="import-form">
@@ -90,20 +113,24 @@
       </section>
     </div>
     <section id="mapping-section" class="card" style="margin-top:20px" hidden aria-labelledby="mapping-title">
+      <span class="step-label">Étape 2 · Cible et mapping</span>
       <h2 id="mapping-title">Préparer le mapping</h2>
       <p class="hint">Chargez les tables de la cible configurée, puis choisissez les colonnes correspondantes. Le brouillon est conservé dans ce navigateur ; sa compatibilité avec la cible reste à vérifier.</p>
-      <button id="discover-target" type="button">Charger les tables PostgreSQL</button>
+      <div class="workflow-block"><h3>Choisir la cible</h3>
+      <button id="discover-target" type="button" class="secondary-button">Charger les tables PostgreSQL</button>
       <p id="target-status" class="status" role="status" aria-live="polite"></p>
       <label for="discovered-tables">Tables disponibles</label>
       <select id="discovered-tables" disabled><option value="">Sélectionnez une table</option></select>
       <label for="comparison-key">Clé de comparaison</label>
       <select id="comparison-key" disabled><option value="">Sélectionnez une clé</option></select>
       <p class="hint">Choisissez une contrainte primaire ou UNIQUE admissible. Toutes ses colonnes doivent être mappées.</p>
+      </div>
       <form id="mapping-form">
+        <div class="workflow-block"><h3>Associer les colonnes</h3>
         <label for="target-table">Table cible (schéma et nom)</label>
         <input id="target-table" type="text" maxlength="255" placeholder="ex. public.clients" style="width:100%;padding:11px;border:1px solid #c5d5d3;border-radius:8px" required>
         <datalist id="target-columns"></datalist>
-        <button id="suggest-mapping" type="button">Mapper les noms identiques</button>
+        <button id="suggest-mapping" type="button" class="secondary-button">Mapper les noms identiques</button>
         <p class="hint">Complète uniquement les champs vides dont le nom correspond exactement à une colonne cible disponible. Vérifiez les correspondances et les conversions.</p>
         <div class="table-wrap" style="margin-top:18px"><table><thead><tr><th scope="col">Colonne source</th><th scope="col">Colonne cible</th><th scope="col">Traitement du texte</th><th scope="col">Conversion explicite</th></tr></thead><tbody id="mapping-rows"></tbody></table></div>
         <p class="hint">Laissez vide pour ne pas mapper une colonne source. Chaque colonne cible doit être renseignée au plus une fois.</p>
@@ -111,23 +138,34 @@
         <p class="hint">« Retirer aux extrémités » s’applique avant la conversion, uniquement si vous le choisissez pour la colonne.</p>
         <p class="hint">« Vide → NULL » est réservé aux colonnes texte acceptant NULL. Les espaces ne sont retirés que si l’option correspondante est choisie.</p>
         <p class="hint">Les changements de casse sont explicites, réservés aux colonnes texte et appliqués avant les contrôles de clés.</p>
+        </div>
+        <div class="workflow-block"><h3>Enregistrer la configuration</h3>
         <label for="reject-threshold">Seuil de lignes rejetées</label>
         <input id="reject-threshold" type="number" min="0" step="1" value="0" required>
         <p class="hint">Le seuil est dépassé uniquement si le nombre de lignes rejetées distinctes est supérieur à cette valeur.</p>
-        <button type="submit">Enregistrer le brouillon</button>
+        <div class="workflow-actions"><button type="submit" class="secondary-button">Enregistrer le brouillon</button>
         <button id="create-revision" type="button">Créer une révision enregistrée</button>
+        </div>
         <p id="revision-status" class="status" role="status" aria-live="polite"></p>
-        <button id="check-mapping" type="button">Vérifier le mapping</button>
-        <button id="check-values" type="button">Vérifier les valeurs et la clé</button>
-        <button id="preview-values" type="button">Aperçu des transformations</button>
-        <button id="compare-target" type="button">Comparer à la cible</button>
-        <button id="create-report" type="button">Générer le rapport de simulation partielle</button>
         <p id="mapping-status" class="status" role="status" aria-live="polite"></p>
+        </div>
+        <div class="workflow-block"><h3>Simuler</h3>
+        <p class="hint">Après avoir créé une révision, générez le rapport pour réunir les contrôles partiels et examiner les résultats.</p>
+        <button id="create-report" type="button">Générer le rapport de simulation partielle</button>
+        <details class="workflow-disclosure"><summary>Contrôles individuels et aperçu (facultatifs)</summary><div>
+        <p class="hint">Ces actions permettent d’examiner un point précis avant de générer le rapport.</p>
+        <div class="workflow-actions"><button id="check-mapping" type="button" class="secondary-button">Vérifier le mapping</button>
+        <button id="check-values" type="button" class="secondary-button">Vérifier les valeurs et la clé</button>
+        <button id="preview-values" type="button" class="secondary-button">Aperçu des transformations</button>
+        <button id="compare-target" type="button" class="secondary-button">Comparer à la cible</button></div>
         <div id="mapping-check-result" role="status" aria-live="polite"></div>
+        </div></details>
         <div id="value-check-result" role="status" aria-live="polite"></div>
+        </div>
       </form>
     </section>
     <section id="report-section" class="card" style="margin-top:20px" hidden aria-labelledby="report-title">
+      <span class="step-label">Étape 3 · Résultats</span>
       <h2 id="report-title">Rapport de simulation partielle</h2>
       <p class="hint">Rapport historique conservé localement, sans écriture métier ni approbation. La cible peut avoir changé depuis sa génération.</p>
       <div id="report-content"></div>
@@ -155,12 +193,39 @@
       <div id="resimulate-comparison" class="comparison-card" role="region" aria-label="Comparaison des simulations" aria-live="polite"></div>
       <div id="rejection-list" hidden><p id="rejection-page-status"></p><ul id="rejection-page"></ul><button id="rejection-prev" type="button">Page précédente</button> <button id="rejection-next" type="button">Page suivante</button></div>
     </section>
-    <p class="footnote">Première étape locale sur données synthétiques. La simulation et la migration ne sont pas encore disponibles.</p>
+    <section id="action-guide" class="card" style="margin-top:20px" aria-labelledby="action-guide-title">
+      <details><summary class="archive-summary" id="action-guide-title">Guide des boutons</summary>
+        <p class="hint">Parcours conseillé : importer, choisir la cible et la clé, associer les colonnes, créer une révision, puis générer le rapport.</p>
+        <ul class="guide-list">
+          <li><strong>Importer et vérifier :</strong> vérifie la structure du CSV et affiche son aperçu et son profil.</li>
+          <li><strong>Charger les tables PostgreSQL :</strong> découvre les tables et les clés accessibles avec la connexion locale.</li>
+          <li><strong>Mapper les noms identiques :</strong> remplit les champs vides dont les noms correspondent exactement, sans remplacer vos choix.</li>
+          <li><strong>Enregistrer le brouillon :</strong> conserve la saisie dans ce navigateur pour cette source.</li>
+          <li><strong>Créer une révision enregistrée :</strong> conserve une configuration identifiée ; elle ne constitue pas une approbation.</li>
+          <li><strong>Générer le rapport de simulation partielle :</strong> exécute les contrôles disponibles et conserve leurs résultats sans écriture métier.</li>
+          <li><strong>Vérifier le mapping :</strong> examine les colonnes et types sélectionnés. <strong>Vérifier les valeurs et la clé :</strong> contrôle les conversions et doublons. <strong>Aperçu des transformations :</strong> montre un échantillon avant et après traitement. <strong>Comparer à la cible :</strong> recherche les lignes absentes, conformes ou divergentes.</li>
+          <li><strong>Vérifier les préconditions :</strong> réexamine les éléments disponibles associés au rapport. <strong>Relancer et comparer la simulation :</strong> crée un nouveau rapport et le compare au précédent.</li>
+          <li><strong>Consulter les rejets :</strong> affiche leurs motifs par page ; les boutons de page permettent de parcourir la liste.</li>
+          <li><strong>Rejets complets · CSV / JSON :</strong> téléchargent les détails disponibles ; <strong>Rapport · JSON</strong> télécharge le rapport ; <strong>Extrait limité · CSV</strong> exporte seulement les exemples conservés dans le rapport.</li>
+          <li><strong>Actualiser les révisions / la liste :</strong> recharge l’historique ; les liens permettent de rouvrir une configuration ou un rapport.</li>
+        </ul>
+      </details>
+    </section>
+    <p class="footnote">Parcours local sur données synthétiques. La simulation est partielle ; l’approbation et la migration ne sont pas disponibles.</p>
   </main>
   <script>
     const form = document.getElementById('import-form'), status = document.getElementById('status'), submit = document.getElementById('submit');
     let activeSource = null, activeRevision = null, currentReport = null, navigationVersion = 0, reportsVersion = 0, revisionsVersion = 0;
     let rejectionItems = [], rejectionPage = 0;
+    document.querySelectorAll('.workspace-nav a').forEach(link => link.addEventListener('click', event => {
+      event.preventDefault();
+      const target = document.getElementById(link.getAttribute('href').slice(1));
+      const message = document.getElementById('navigation-status');
+      if (!target || target.hidden) { message.textContent = 'Cette étape apparaîtra lorsque les étapes précédentes seront prêtes.'; return; }
+      message.textContent = '';
+      if (target.id === 'action-guide') target.querySelector('details').open = true;
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
     function valueReason(code) { return ({ integer_range: 'entier hors limites', integer_format: 'format entier invalide', text_too_long: 'texte trop long pour la colonne', text_nul: 'caractère nul interdit dans un texte PostgreSQL', transform_too_large: 'résultat de transformation trop volumineux', empty_key: 'clé textuelle vide', date_invalid: 'date invalide au format AAAA-MM-JJ', boolean_invalid: 'booléen différent de true ou false', decimal_format: 'format décimal invalide', decimal_scale: 'décimal non représentable sans arrondi', decimal_range: 'décimal hors précision autorisée' })[code] || 'motif non reconnu'; }
     function rejectionLabel(code) { return ({ duplicate_key: 'clé dupliquée', target_conflict: 'divergence avec la cible' })[code] || valueReason(code); }
     function conversionLabel(code) { return ({ date_yyyy_mm_dd: 'date AAAA-MM-JJ', bool_true_false: 'booléen true/false', decimal_dot: 'décimal avec point', decimal_comma: 'décimal avec virgule', none: 'aucune' })[code || 'none'] || 'non reconnue'; }
