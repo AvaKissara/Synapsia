@@ -483,6 +483,18 @@ class LocalImportTests(unittest.TestCase):
         status, _ = self.request('GET', '/synapsia.css', headers={'Origin': 'https://example.com'})
         self.assertEqual(status, 403)
 
+    def test_report_script_is_served_locally_and_rejects_foreign_origin(self):
+        status, page = self.request('GET', '/')
+        self.assertEqual(status, 200)
+        self.assertIn(b'<script src="/report-utils.js"></script>', page)
+        self.assertLess(page.index(b'<script src="/report-utils.js"></script>'), page.index(b'  <script>'))
+        with urllib.request.urlopen(self.base + '/report-utils.js', timeout=10) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers.get_content_type(), 'text/javascript')
+            self.assertEqual(response.read(), (API.parent / 'wwwroot' / 'report-utils.js').read_bytes())
+        status, _ = self.request('GET', '/report-utils.js', headers={'Origin': 'https://example.com'})
+        self.assertEqual(status, 403)
+
     def test_target_discovery_requires_configuration_and_local_origin(self):
         status, body = self.request("GET", "/api/local/target/tables")
         self.assertEqual(status, 503)

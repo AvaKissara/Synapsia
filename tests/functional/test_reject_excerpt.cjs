@@ -4,8 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const html = fs.readFileSync(path.join(__dirname, '../../apps/api/Synapsia.Api/wwwroot/index.html'), 'utf8');
-const code = html.split('// BEGIN REJECT EXCERPT')[1].split('// END REJECT EXCERPT')[0];
+const code = fs.readFileSync(path.join(__dirname, '../../apps/api/Synapsia.Api/wwwroot/report-utils.js'), 'utf8');
 const csv = vm.runInNewContext(code + '\nrejectExcerptCsv');
 const fullCsv = vm.runInNewContext(code + '\nrejectDetailsCsv');
 const fullJson = vm.runInNewContext(code + '\nrejectDetailsJson');

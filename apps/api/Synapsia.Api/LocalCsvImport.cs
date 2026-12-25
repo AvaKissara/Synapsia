@@ -54,6 +54,15 @@ public static class LocalCsvImport
             return Results.Content(await reader.ReadToEndAsync(http.RequestAborted), "text/css; charset=utf-8");
         });
 
+        app.MapGet("/report-utils.js", async (HttpContext http, IWebHostEnvironment env) =>
+        {
+            if (!IsLocal(http)) return Results.StatusCode(403);
+            var file = env.WebRootFileProvider.GetFileInfo("report-utils.js");
+            if (!file.Exists) return Results.Problem("Script local introuvable.", statusCode: 500);
+            using var reader = new StreamReader(file.CreateReadStream(), Encoding.UTF8);
+            return Results.Content(await reader.ReadToEndAsync(http.RequestAborted), "text/javascript; charset=utf-8");
+        });
+
         app.MapPost("/api/local/sources", async (HttpContext http) =>
         {
             if (!IsLocal(http)) return Results.StatusCode(403);

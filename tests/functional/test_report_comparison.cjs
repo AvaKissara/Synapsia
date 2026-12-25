@@ -4,8 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const html = fs.readFileSync(path.join(__dirname, '../../apps/api/Synapsia.Api/wwwroot/index.html'), 'utf8');
-const code = html.split('// BEGIN REPORT COMPARISON')[1].split('// END REPORT COMPARISON')[0];
+const code = fs.readFileSync(path.join(__dirname, '../../apps/api/Synapsia.Api/wwwroot/report-utils.js'), 'utf8');
 const compare = vm.runInNewContext(code + '\ncompareReportTotals');
 const compareSignature = vm.runInNewContext(code + '\ncompareReportSignature');
 const compareRows = vm.runInNewContext(code + '\ncompareRowStatuses');
