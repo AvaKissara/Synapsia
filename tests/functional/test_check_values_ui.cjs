@@ -6,6 +6,7 @@ const vm = require('node:vm');
 
 const html = fs.readFileSync(path.join(__dirname, '../../apps/api/Synapsia.Api/wwwroot/index.html'), 'utf8');
 const code = 'async function checkValues(event)' + html.split('async function checkValues(event)')[1].split("document.getElementById('check-values').addEventListener")[0];
+const api = fs.readFileSync(path.join(__dirname, '../../apps/api/Synapsia.Api/wwwroot/local-api.js'), 'utf8');
 
 for (const action of ['check-values', 'compare-target', 'create-report']) {
   test(`${action} envoie la clé sélectionnée et affiche le résultat`, async () => {
@@ -29,7 +30,7 @@ for (const action of ['check-values', 'compare-target', 'create-report']) {
         }) };
       },
     };
-    const checkValues = vm.runInNewContext(code + '\ncheckValues', context);
+    const checkValues = vm.runInNewContext(api + '\n' + code + '\ncheckValues', context);
     await checkValues({ currentTarget: { id: action } });
     assert.equal(requests.length, 1, result.textContent);
     assert.deepEqual(requests[0].key, key);

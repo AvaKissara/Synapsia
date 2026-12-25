@@ -507,6 +507,18 @@ class LocalImportTests(unittest.TestCase):
         status, _ = self.request('GET', '/mapping-utils.js', headers={'Origin': 'https://example.com'})
         self.assertEqual(status, 403)
 
+    def test_api_script_is_served_locally_and_rejects_foreign_origin(self):
+        status, page = self.request('GET', '/')
+        self.assertEqual(status, 200)
+        self.assertIn(b'<script src="/local-api.js"></script>', page)
+        self.assertLess(page.index(b'<script src="/local-api.js"></script>'), page.index(b'  <script>'))
+        with urllib.request.urlopen(self.base + '/local-api.js', timeout=10) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers.get_content_type(), 'text/javascript')
+            self.assertEqual(response.read(), (API.parent / 'wwwroot' / 'local-api.js').read_bytes())
+        status, _ = self.request('GET', '/local-api.js', headers={'Origin': 'https://example.com'})
+        self.assertEqual(status, 403)
+
     def test_target_discovery_requires_configuration_and_local_origin(self):
         status, body = self.request("GET", "/api/local/target/tables")
         self.assertEqual(status, 503)

@@ -161,6 +161,7 @@
     </section>
     <p class="footnote">Parcours local sur données synthétiques. La simulation est partielle ; l’approbation et la migration ne sont pas disponibles.</p>
   </main>
+  <script src="/local-api.js"></script>
   <script src="/mapping-utils.js"></script>
   <script src="/report-utils.js"></script>
   <script>
@@ -250,11 +251,11 @@
       button.disabled = true; message.textContent = 'Nouvelle simulation en lecture sur la cible…';
       try {
         const config = previous.configuration;
-        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+        const response = await localApi.checkValues({
           sourceId: previous.source.id, schema: previous.target.schema, table: previous.target.table,
           columns: config.columns, conversions: config.conversions, transforms: config.transforms,
           rejectThreshold: config.rejectThreshold, createReport: true, revisionId: previous.revisionId, key: config.key
-        }) });
+        });
         const data = await response.json();
         if (!response.ok) throw new Error(({ revision_key_missing: 'Clé absente de cette ancienne révision ; créez une nouvelle révision.', selected_key_unavailable: 'La clé enregistrée est absente, modifiée ou non admissible.', revision_runtime_missing: 'Version du moteur absente de la révision ; créez une nouvelle révision.', revision_runtime_mismatch: 'Version Python ou Unicode modifiée ; créez une nouvelle révision.', revision_engine_missing: 'Empreintes du moteur absentes de la révision ; créez une nouvelle révision.', revision_engine_mismatch: 'Fichiers du moteur modifiés ; créez une nouvelle révision.', source_integrity_failed: 'Source modifiée ; importez une nouvelle version.', source_unavailable: 'Source indisponible.', revision_not_found: 'Révision indisponible.', revision_mismatch: 'La révision ne correspond plus à la configuration du rapport.', reject_detail_limit_exceeded: 'La limite de détails des rejets est dépassée.' })[data.error] || 'La nouvelle simulation est indisponible ; vérifiez l’accès à la source et à la cible.');
         if (!currentReport || currentReport.id !== previous.id) { loadReports(); return; }
@@ -271,7 +272,7 @@
         const note = document.createElement('p'); note.className = 'hint'; note.textContent = 'La comparaison ne détecte pas un changement de valeur qui conserve le même statut et les mêmes motifs. Les résultats restent ponctuels et partiels.'; container.append(note);
         message.textContent = 'Nouvelle simulation enregistrée ; le rapport précédent est conservé.';
         try {
-          const responses = await Promise.all([fetch('/api/local/reports/' + previous.id + '/observations'), fetch('/api/local/reports/' + data.report.id + '/observations')]);
+          const responses = await Promise.all([localApi.observations(previous.id), localApi.observations(data.report.id)]);
           if (responses.some(item => !item.ok)) throw new Error('Statuts détaillés indisponibles ou altérés ; les anciens rapports ne les contiennent pas.');
           const [before, after] = await Promise.all(responses.map(item => item.json()));
           if (!currentReport || currentReport.id !== data.report.id) return;
@@ -282,7 +283,7 @@
           if (differences.changed > differences.examples.length) rowStatus.textContent += ' Seules les 50 premières sont affichées.';
           const reasonsStatus = document.createElement('p'); reasonsStatus.className = 'comparison-status'; reasonsStatus.textContent = 'Comparaison des motifs des lignes de statut inchangé…'; container.insertBefore(reasonsStatus, note);
           try {
-            const reasonResponses = await Promise.all([fetch('/api/local/reports/' + previous.id + '/rejections'), fetch('/api/local/reports/' + data.report.id + '/rejections')]);
+            const reasonResponses = await Promise.all([localApi.rejections(previous.id), localApi.rejections(data.report.id)]);
             if (reasonResponses.some(item => !item.ok)) throw new Error('Détails des motifs indisponibles ou altérés.');
             const [oldReasons, newReasons] = await Promise.all(reasonResponses.map(item => item.json()));
             if (!currentReport || currentReport.id !== data.report.id) return;
@@ -306,7 +307,7 @@
       const report = currentReport, message = document.getElementById('rejection-download-status');
       event.currentTarget.disabled = true; message.textContent = 'Chargement des rejets…';
       try {
-        const response = await fetch('/api/local/reports/' + report.id + '/rejections');
+        const response = await localApi.rejections(report.id);
         if (!response.ok) throw new Error('Détails complets indisponibles ou altérés ; générez un nouveau rapport.');
         const details = await response.json();
         if (!currentReport || currentReport.id !== report.id) return;
@@ -320,7 +321,7 @@
       if (!currentReport) return;
       const report = currentReport, message = document.getElementById('rejection-download-status'); event.currentTarget.disabled = true; message.textContent = 'Chargement des rejets…';
       try {
-        const response = await fetch('/api/local/reports/' + report.id + '/rejections');
+        const response = await localApi.rejections(report.id);
         if (!response.ok) throw new Error('Détails complets indisponibles ou altérés ; générez un nouveau rapport.');
         const details = await response.json(); if (!currentReport || currentReport.id !== report.id) return;
         const url = URL.createObjectURL(new Blob([rejectDetailsJson(report, details)], { type: 'application/json;charset=utf-8' }));
@@ -340,7 +341,7 @@
       if (!currentReport) return;
       const report = currentReport, message = document.getElementById('rejection-download-status'); event.currentTarget.disabled = true; message.textContent = 'Chargement des rejets…';
       try {
-        const response = await fetch('/api/local/reports/' + report.id + '/rejections');
+        const response = await localApi.rejections(report.id);
         if (!response.ok) throw new Error('Détails complets indisponibles ou altérés ; générez un nouveau rapport.');
         const details = await response.json(); if (!currentReport || currentReport.id !== report.id) return;
         rejectionItems = details; rejectionPage = 0; document.getElementById('rejection-list').hidden = false; renderRejectionPage(); message.textContent = `${report.rejectionDetails.rejectedRows} ligne(s) rejetée(s) ; ${details.length} motif(s) constaté(s) dans les contrôles partiels.`;
@@ -354,7 +355,7 @@
       const reportId = currentReport.id, button = event.currentTarget, message = document.getElementById('target-signature-status');
       button.disabled = true; message.className = 'status'; message.textContent = 'Vérification de la source, de la cible et du moteur…';
       try {
-        const response = await fetch('/api/local/reports/' + reportId + '/check-preconditions', { method: 'POST' });
+        const response = await localApi.checkPreconditions(reportId);
         const data = await response.json();
         if (!currentReport || currentReport.id !== reportId) return;
         if (!response.ok) throw new Error('Le rapport ne peut pas être vérifié.');
@@ -403,7 +404,7 @@
       targetStatus.className = 'status'; targetStatus.textContent = 'Lecture des métadonnées PostgreSQL…';
       tableSelect.disabled = true; keySelect.disabled = true; tableSelect.replaceChildren(new Option('Sélectionnez une table', '')); columnOptions.replaceChildren(); discoveredTables = [];
       try {
-        const response = await fetch('/api/local/target/tables'); const result = await response.json();
+        const response = await localApi.tables(); const result = await response.json();
         if (!response.ok) throw new Error(result.error === 'target_not_configured' ? 'Configurez d’abord la connexion PostgreSQL locale.' : result.error === 'target_schema_too_large' ? 'Trop de colonnes visibles pour cette découverte.' : 'Connexion PostgreSQL indisponible.');
         discoveredTables = result.tables;
         discoveredTables.forEach((table, i) => tableSelect.add(new Option(table.schema + '.' + table.name, String(i))));
@@ -482,7 +483,7 @@
       if (tableText !== table.schema + '.' + table.name || !columns.some(Boolean) || columns.some((name, index) => !name && (conversions[index] !== 'none' || transforms[index] !== 'none')) || new Set(columns.filter(Boolean)).size !== columns.filter(Boolean).length || !Number.isInteger(rejectThreshold) || rejectThreshold < 0 || rejectThreshold > source.inspection.recordCount) { revisionStatus.className = 'status error'; revisionStatus.textContent = 'Vérifiez la table sélectionnée, les colonnes, leurs traitements et le seuil.'; return; }
       const snapshot = JSON.stringify([tableText, columns, rejectThreshold, conversions, transforms, key]); const button = event.currentTarget; button.disabled = true; revisionStatus.className = 'status'; revisionStatus.textContent = 'Enregistrement de la révision…';
       try {
-        const response = await fetch('/api/local/revisions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId: source.id, sourceSha256: source.sha256, schema: table.schema, table: table.name, columns, rejectThreshold, conversions, transforms, key }) });
+        const response = await localApi.createRevision({ sourceId: source.id, sourceSha256: source.sha256, schema: table.schema, table: table.name, columns, rejectThreshold, conversions, transforms, key });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error === 'source_integrity_failed' ? 'La source a changé : importez une nouvelle version.' : 'La révision ne peut pas être enregistrée.');
         loadRevisions();
@@ -507,7 +508,7 @@
       if (createReport && (!Number.isInteger(rejectThreshold) || rejectThreshold < 0 || rejectThreshold > activeSource.inspection.recordCount)) { result.textContent = 'Le seuil doit être un entier entre 0 et le nombre de lignes du fichier.'; return; }
       const snapshot = JSON.stringify([tableText, columns, rejectThreshold, conversions, transforms, key]); result.textContent = compareTarget ? 'Comparaison en lecture avec la cible…' : 'Vérification de toutes les lignes…';
       try {
-        const response = await fetch('/api/local/target/check-values', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId, schema: table.schema, table: table.name, columns, compareTarget, createReport, rejectThreshold, revisionId, conversions, transforms, preview, key }) });
+        const response = await localApi.checkValues({ sourceId, schema: table.schema, table: table.name, columns, compareTarget, createReport, rejectThreshold, revisionId, conversions, transforms, preview, key });
         const data = await response.json();
         if (!response.ok && data.error === 'null_transform_incompatible') throw new Error('« Vide → NULL » exige une colonne texte autorisant NULL.');
         if (!response.ok && data.error === 'case_transform_incompatible') throw new Error('Le changement de casse exige une colonne texte.');
@@ -560,7 +561,7 @@
       const columns = Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), conversions = currentConversions(), transforms = currentTransforms();
       const snapshot = JSON.stringify([tableText, columns, conversions, transforms]); result.textContent = 'Actualisation des métadonnées…';
       try {
-        const response = await fetch('/api/local/target/tables'); const data = await response.json();
+        const response = await localApi.tables(); const data = await response.json();
         if (!response.ok) throw new Error('Impossible de relire les métadonnées de la cible.');
         if (!activeSource || activeSource.id !== sourceId || tableSelect.value !== selectedIndex || discoveredTables[Number(selectedIndex)] !== table || JSON.stringify([document.getElementById('target-table').value.trim(), Array.from(mappingRows.querySelectorAll('input'), input => input.value.trim()), currentConversions(), currentTransforms()]) !== snapshot) { result.textContent = 'Le mapping a changé ; relancez la vérification.'; return; }
         const current = data.tables.find(item => item.schema === table.schema && item.name === table.name);
@@ -593,7 +594,7 @@
     }
     async function readResponse(response) { const value = await response.json().catch(() => ({})); if (!response.ok) throw new Error(errors[value.error] || (response.status === 413 ? 'Le fichier dépasse 50 Mio.' : 'Une erreur empêche le traitement du fichier.')); return value; }
     form.addEventListener('submit', async event => { event.preventDefault(); const version = ++navigationVersion; submit.disabled = true; status.className = 'status'; status.textContent = 'Vérification du fichier…';
-      try { const info = await readResponse(await fetch('/api/local/sources', { method: 'POST', body: new FormData(form) })); if (version !== navigationVersion) return; show(info); history.replaceState(null, '', '#' + info.id); status.textContent = 'Fichier importé.'; }
+      try { const info = await readResponse(await localApi.uploadSource(new FormData(form))); if (version !== navigationVersion) return; show(info); history.replaceState(null, '', '#' + info.id); status.textContent = 'Fichier importé.'; }
       catch (error) { if (version === navigationVersion) { status.className = 'status error'; status.textContent = error.message; } } finally { submit.disabled = false; }
     });
     async function loadReports() {
@@ -601,7 +602,7 @@
       const state = document.getElementById('reports-status'), list = document.getElementById('reports-list');
       state.className = 'status'; state.textContent = 'Chargement des rapports…'; list.replaceChildren();
       try {
-        const data = await readResponse(await fetch('/api/local/reports')); if (version !== reportsVersion) return;
+        const data = await readResponse(await localApi.reports()); if (version !== reportsVersion) return;
         if (!data.reports.length) state.textContent = 'Aucun rapport lisible enregistré.';
         else {
           state.textContent = `${data.reports.length} rapport(s) affiché(s), du plus récent au plus ancien.`;
@@ -618,7 +619,7 @@
       const version = ++revisionsVersion, state = document.getElementById('revisions-status'), list = document.getElementById('revisions-list');
       state.className = 'status'; state.textContent = 'Chargement des révisions…'; list.replaceChildren();
       try {
-        const data = await readResponse(await fetch('/api/local/revisions')); if (version !== revisionsVersion) return;
+        const data = await readResponse(await localApi.revisions()); if (version !== revisionsVersion) return;
         state.textContent = data.revisions.length ? `${data.revisions.length} révision(s) affichée(s).` : 'Aucune révision lisible enregistrée.';
         if (data.revisions.length) {
           const items = document.createElement('ul'); for (const revision of data.revisions) {
@@ -637,13 +638,13 @@
       if (/^#rapport-/i.test(hash)) {
         status.textContent = 'Recherche du rapport enregistré…';
         try {
-          const report = await readResponse(await fetch('/api/local/reports/' + hash.slice(9))); if (version !== navigationVersion) return;
+          const report = await readResponse(await localApi.report(hash.slice(9))); if (version !== navigationVersion) return;
           showReport(report);
           try {
-            const info = await readResponse(await fetch('/api/local/sources/' + report.source.id)); if (version !== navigationVersion) return;
+            const info = await readResponse(await localApi.source(report.source.id)); if (version !== navigationVersion) return;
             if (info.sha256 !== report.source.sha256 || !Array.isArray(report.configuration.columns) || report.configuration.columns.length !== info.inspection.headers.length) throw new Error('La source ne correspond plus au rapport ; la configuration ne peut pas être restaurée.');
             let revision = null;
-            if (report.revisionId) { try { revision = await readResponse(await fetch('/api/local/revisions/' + report.revisionId)); } catch (_) { /* Historical report remains readable. */ } if (version !== navigationVersion) return; }
+            if (report.revisionId) { try { revision = await readResponse(await localApi.revision(report.revisionId)); } catch (_) { /* Historical report remains readable. */ } if (version !== navigationVersion) return; }
             show(info); document.getElementById('target-table').value = report.target.schema + '.' + report.target.table;
             Array.from(mappingRows.querySelectorAll('input')).forEach((input, index) => { input.value = report.configuration.columns[index]; });
             restoreConversions(report.configuration.conversions);
@@ -658,8 +659,8 @@
       } else if (/^#revision-/i.test(hash)) {
         status.textContent = 'Recherche de la révision enregistrée…';
         try {
-          const revision = await readResponse(await fetch('/api/local/revisions/' + hash.slice(10))); if (version !== navigationVersion) return;
-          const info = await readResponse(await fetch('/api/local/sources/' + revision.source.id)); if (version !== navigationVersion) return;
+          const revision = await readResponse(await localApi.revision(hash.slice(10))); if (version !== navigationVersion) return;
+          const info = await readResponse(await localApi.source(revision.source.id)); if (version !== navigationVersion) return;
           if (info.sha256 !== revision.source.sha256 || !Array.isArray(revision.configuration.columns) || revision.configuration.columns.length !== info.inspection.headers.length) throw new Error('La source ne correspond plus à la révision.');
           show(info); document.getElementById('target-table').value = revision.target.schema + '.' + revision.target.table;
           Array.from(mappingRows.querySelectorAll('input')).forEach((input, index) => { input.value = revision.configuration.columns[index]; });
@@ -672,7 +673,7 @@
         } catch (error) { if (version !== navigationVersion) return; activeRevision = null; status.className = 'status error'; status.textContent = 'Révision non restaurée : ' + error.message; }
       } else {
         status.textContent = 'Vérification de la version enregistrée…';
-        try { const info = await readResponse(await fetch('/api/local/sources/' + hash.slice(1))); if (version !== navigationVersion) return; show(info); status.textContent = 'Version retrouvée.'; }
+        try { const info = await readResponse(await localApi.source(hash.slice(1))); if (version !== navigationVersion) return; show(info); status.textContent = 'Version retrouvée.'; }
         catch (error) { if (version !== navigationVersion) return; status.className = 'status error'; status.textContent = error.message; }
       }
     }
