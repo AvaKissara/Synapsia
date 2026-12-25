@@ -45,6 +45,15 @@ public static class LocalCsvImport
             return Results.Content(await reader.ReadToEndAsync(http.RequestAborted), "text/html; charset=utf-8");
         });
 
+        app.MapGet("/synapsia.css", async (HttpContext http, IWebHostEnvironment env) =>
+        {
+            if (!IsLocal(http)) return Results.StatusCode(403);
+            var file = env.WebRootFileProvider.GetFileInfo("synapsia.css");
+            if (!file.Exists) return Results.Problem("Feuille de style locale introuvable.", statusCode: 500);
+            using var reader = new StreamReader(file.CreateReadStream(), Encoding.UTF8);
+            return Results.Content(await reader.ReadToEndAsync(http.RequestAborted), "text/css; charset=utf-8");
+        });
+
         app.MapPost("/api/local/sources", async (HttpContext http) =>
         {
             if (!IsLocal(http)) return Results.StatusCode(403);

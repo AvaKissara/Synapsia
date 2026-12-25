@@ -442,7 +442,7 @@ class LocalImportTests(unittest.TestCase):
     def test_import_lookup_integrity_and_rejection(self):
         status, page = self.request("GET", "/")
         self.assertEqual(status, 200)
-        self.assertIn("Importer un fichier CSV".encode(), page)
+        self.assertIn("Préparer une migration".encode(), page)
         source = b'id,note\r\n1,"hello\r\nworld"\r\n2,fin\r\n'
         status, body = self.upload(source)
         self.assertEqual(status, 201, body)
@@ -470,6 +470,17 @@ class LocalImportTests(unittest.TestCase):
         self.assertEqual(status, 409, body)
         self.assertEqual(json.loads(body)["error"], "source_integrity_failed")
         status, _ = self.request("GET", "/", headers={"Origin": "https://example.com"})
+        self.assertEqual(status, 403)
+
+    def test_stylesheet_is_served_locally_and_rejects_foreign_origin(self):
+        status, page = self.request('GET', '/')
+        self.assertEqual(status, 200)
+        self.assertIn(b'href="/synapsia.css"', page)
+        with urllib.request.urlopen(self.base + '/synapsia.css', timeout=10) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers.get_content_type(), 'text/css')
+            self.assertEqual(response.read(), (API.parent / 'wwwroot' / 'synapsia.css').read_bytes())
+        status, _ = self.request('GET', '/synapsia.css', headers={'Origin': 'https://example.com'})
         self.assertEqual(status, 403)
 
     def test_target_discovery_requires_configuration_and_local_origin(self):
